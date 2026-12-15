@@ -6,9 +6,11 @@ and show what it returns, so everything here is tested without a window.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from matplotlib.figure import Figure
 
@@ -23,7 +25,14 @@ from plotlab.loaders import (
     load_file,
 )
 from plotlab.loaders import is_text_format as _is_text_format
-from plotlab.plotting import MAX_DISPLAY_POINTS, PLOT_TYPES, PlotSpec, RenderResult, render
+from plotlab.plotting import (
+    MAPPING_FIELDS,
+    MAX_DISPLAY_POINTS,
+    PLOT_TYPES,
+    PlotSpec,
+    RenderResult,
+    render,
+)
 
 PREVIEW_ROWS = 100
 
@@ -49,7 +58,8 @@ class PlotController:
         self.detected: ImportOptions | None = None
         self.report: DetectionReport | None = None
         self.preset_name: str | None = None
-        self.show_empty = False
+        self.hidden: tuple[str, ...] = ()  # columns the user chose to hide
+        self.show_empty = False  # show hidden and empty columns
         self.spec = PlotSpec()
 
     # ------------------------------------------------------------ files
@@ -77,11 +87,14 @@ class PlotController:
         self.path, self.loaded, self.options = path, loaded, options
         self.detected, self.report = detected, report
         self.preset_name = preset.name if preset else None
+        self.hidden = preset.hidden_columns if preset else ()
         # a new file: new mapping and labels; plot type, grid and legend stay
         old = self.spec
         self.spec = self.default_spec(
             PlotSpec(plot_type=old.plot_type, grid=old.grid, legend=old.legend)
         )
+        if preset and preset.remember and preset.mapping:
+            self.spec = self._with_mapping(self.spec, preset.mapping)
         return OpenResult(path, self.preset_name, list(loaded.meta.warnings))
 
     def preview(self, options: ImportOptions) -> LoadedData:
@@ -90,16 +103,24 @@ class PlotController:
             raise LoadError("No file is open.")
         return load_file(self.path, options)
 
-    def apply_options(self, options: ImportOptions) -> OpenResult:
-        """Re-read the current text file with ``options``; keeps the mapping where possible."""
+    def apply_options(
+        self, options: ImportOptions, hidden: tuple[str, ...] | None = None
+    ) -> OpenResult:
+        """Re-read the current text file with ``options``; keeps the mapping where possible.
+
+        ``hidden`` replaces the hidden columns (``None`` keeps them).
+        """
         if self.path is None:
             raise LoadError("No file is open.")
         loaded = load_file(self.path, options)
         self.loaded, self.options = loaded, options
-        if self.preset_name and self.presets is not None:
-            match = self.presets.match(self.path)
-            if match is None or match.options != options:
-                self.preset_name = None
+        if hidden is not None:
+            self.hidden = tuple(hidden)
+        active = self.active_preset()
+        if active is not None and (
+            active.options != options or active.hidden_columns != self.hidden
+        ):
+            self.preset_name = None
         self.spec = self._keep_valid(self.spec)
         if not self.spec.ys:  # the columns were renamed: start from the default mapping
             self.spec = self._mapping_only(self.spec)
@@ -110,13 +131,70 @@ class PlotController:
     def preset_list(self) -> list[ImportPreset]:
         return self.presets.presets() if self.presets is not None else []
 
-    def save_preset(self, name: str, pattern: str, options: ImportOptions) -> ImportPreset:
+    def active_preset(self) -> ImportPreset | None:
+        if self.presets is None or self.preset_name is None:
+            return None
+        return self.presets.get(self.preset_name)
+
+    def save_preset(
+        self,
+        name: str,
+        pattern: str,
+        options: ImportOptions,
+        hidden: tuple[str, ...] = (),
+        remember: bool = False,
+    ) -> ImportPreset:
+        """Save options + hidden columns (+ the current mapping) under ``name``."""
         if self.presets is None:
             raise ValueError("No preset store.")
         name, pattern = name.strip(), pattern.strip()
         if not name or not pattern:
             raise ValueError("A preset needs a name and a file pattern.")
-        return self.presets.save(name, pattern, options)
+        return self.presets.save(
+            name,
+            pattern,
+            options,
+            hidden_columns=tuple(hidden),
+            remember=remember,
+            mapping=self.mapping() if remember else None,
+        )
+
+    def remember(self, pattern: str) -> ImportPreset:
+        """ "Remember for this pattern": the current options, hidden columns and mapping.
+
+        Updates the preset in use if it has this pattern, otherwise saves a preset
+        named after the pattern. From then on every mapping change is stored in it.
+        """
+        if self.options is None:
+            raise ValueError("Only text files have import settings to remember.")
+        pattern = pattern.strip()
+        active = self.active_preset()
+        name = active.name if active and active.pattern == pattern else pattern
+        p = self.save_preset(name, pattern, self.options, self.hidden, remember=True)
+        self.preset_name = p.name
+        return p
+
+    def forget(self) -> None:
+        """Stop remembering the mapping in the preset in use (the preset itself stays)."""
+        active = self.active_preset()
+        if active is not None and active.remember:
+            self.presets.update(active.name, remember=False, mapping=None)
+
+    def mapping(self) -> dict:
+        d = self.spec.to_dict()
+        return {k: d[k] for k in MAPPING_FIELDS}
+
+    def _store_mapping(self) -> None:
+        active = self.active_preset()
+        if active is not None and active.remember and active.mapping != self.mapping():
+            self.presets.update(active.name, mapping=self.mapping())
+
+    def _with_mapping(self, spec: PlotSpec, mapping: dict) -> PlotSpec:
+        """``spec`` with a remembered mapping, if its columns still exist."""
+        remembered = PlotSpec.from_dict(mapping)
+        changes = {k: getattr(remembered, k) for k in MAPPING_FIELDS if k in mapping}
+        candidate = self._keep_valid(spec.with_changes(**changes))
+        return candidate if candidate.ys else spec
 
     def delete_preset(self, name: str) -> None:
         if self.presets is not None:
@@ -129,12 +207,16 @@ class PlotController:
     # ------------------------------------------------------------ columns
 
     def columns(self) -> list[str]:
+        """Visible columns: without empty and hidden ones unless ``show_empty`` is on."""
         if self.loaded is None:
             return []
-        return self.loaded.columns(show_empty=self.show_empty)
+        cols = self.loaded.columns(show_empty=self.show_empty)
+        if self.show_empty:
+            return cols
+        return [c for c in cols if c not in self.hidden]
 
     def plottable_columns(self) -> list[str]:
-        """Numeric or date columns (text columns cannot be Y)."""
+        """Numeric or date columns: usable as X."""
         if self.loaded is None:
             return []
         df = self.loaded.data
@@ -142,6 +224,17 @@ class PlotController:
             c
             for c in self.columns()
             if pd.api.types.is_numeric_dtype(df[c]) or pd.api.types.is_datetime64_any_dtype(df[c])
+        ]
+
+    def numeric_columns(self) -> list[str]:
+        """Numeric columns: usable as Y, color by, Z and error bars."""
+        if self.loaded is None:
+            return []
+        df = self.loaded.data
+        return [
+            c
+            for c in self.columns()
+            if pd.api.types.is_numeric_dtype(df[c]) and not pd.api.types.is_bool_dtype(df[c])
         ]
 
     def label(self, column: str) -> str:
@@ -165,21 +258,14 @@ class PlotController:
         return spec.with_changes(x=d.x, ys=d.ys, color_by=None)
 
     def default_spec(self, keep: PlotSpec | None = None) -> PlotSpec:
-        """First plottable column is X, the second is Y; other settings come from ``keep``.
-
-        Text columns (such as the PPMS ``Comment``) are passed over, so the
-        default plot is never empty. With one plottable column it is Y against
-        the row number.
-        """
+        """Default X / Y (see :func:`default_mapping`); other settings come from ``keep``."""
         base = (keep or PlotSpec()).with_changes(
             x=None, ys=(), color_by=None, xlabel="", ylabel="", xlim=(None, None), ylim=(None, None)
         )
-        cols = self.plottable_columns()
-        if len(cols) >= 2:
-            return base.with_changes(x=cols[0], ys=(cols[1],))
-        if len(cols) == 1:
-            return base.with_changes(x=None, ys=(cols[0],))
-        return base
+        if self.loaded is None:
+            return base
+        x, ys = default_mapping(self.loaded, self.columns())
+        return base.with_changes(x=x, ys=ys)
 
     def update_spec(self, **changes) -> PlotSpec:
         if "plot_type" in changes and changes["plot_type"] not in PLOT_TYPES:
@@ -187,6 +273,8 @@ class PlotController:
         if "ys" in changes:
             changes["ys"] = tuple(changes["ys"])
         self.spec = self._keep_valid(self.spec.with_changes(**changes))
+        if any(k in MAPPING_FIELDS for k in changes):
+            self._store_mapping()
         return self.spec
 
     def _keep_valid(self, spec: PlotSpec) -> PlotSpec:
@@ -213,7 +301,99 @@ class PlotController:
         hidden = len(df.columns) - len(self.columns())
         text = f"{self.path.name}: {len(df):,} rows, {len(self.columns())} columns"
         if hidden:
-            text += f" ({hidden} empty hidden)"
+            text += f" ({hidden} hidden)"
         if self.preset_name:
             text += f", preset {self.preset_name!r}"
         return text
+
+
+# ---------------------------------------------------------------- default mapping
+
+_COUNTER_NAME = re.compile(r"^(nr|no|num|number|index|idx|#|n|row|point|pt)\.?$", re.IGNORECASE)
+_GENERIC_NAME = re.compile(r"^(col\d+|unnamed: ?\d+|)$", re.IGNORECASE)
+_TIME_NAME = re.compile(
+    r"(\btime\b|timestamp|\bzeit\b|\belapsed\b|\b(hour|minute|day|month|year|date)s?\b)",
+    re.IGNORECASE,
+)
+
+
+def is_counter(s: pd.Series, name: str = "") -> bool:
+    """A row counter: named like one (``Nr.``, ``No``, ``Index``, ``#``), or an
+    unnamed column (``col1``, ``Unnamed: 0``) of integers going up by 1.
+
+    A *named* column of 1, 2, 3, ... is not a counter: it may be a real X
+    (for example a temperature stepped by 1 K).
+    """
+    if _COUNTER_NAME.match(name.strip()):
+        return True
+    if not _GENERIC_NAME.match(name.strip()):
+        return False
+    if not pd.api.types.is_integer_dtype(s):
+        return False
+    v = s.to_numpy(dtype=float, na_value=np.nan)
+    if len(v) < 3 or not np.isfinite(v).all() or not (v == np.round(v)).all():
+        return False
+    return bool((np.diff(v) == 1).all())
+
+
+def is_time_column(loaded: LoadedData, name: str) -> bool:
+    """Time stamps and time columns: datetime dtype, derived time columns, time-like names."""
+    s = loaded.data[name]
+    if pd.api.types.is_datetime64_any_dtype(s):
+        return True
+    if name in loaded.meta.derived_columns:
+        return True
+    return bool(_TIME_NAME.search(name))
+
+
+def default_mapping(loaded: LoadedData, columns: list[str]) -> tuple[str | None, tuple[str, ...]]:
+    """X and Y for a newly opened file. The result always draws something.
+
+    * A date/datetime column, if there is one, is X.
+    * Otherwise X and Y are the first two *measured* columns: numeric, at least
+      two values, not a row counter (``Nr.``), not a time stamp or time column
+      (``Time Stamp (sec)``, ``Relative time (s)``, ``Elapsed (s)``) and not a
+      column plotlab derived. Y must have values where X has values.
+    * Fallbacks: any numeric columns; with a single one, Y against the row number.
+    """
+    df = loaded.data
+
+    def finite(c: str) -> np.ndarray:
+        return np.isfinite(df[c].to_numpy(dtype=float, na_value=np.nan))
+
+    numeric = [
+        c
+        for c in columns
+        if pd.api.types.is_numeric_dtype(df[c])
+        and not pd.api.types.is_bool_dtype(df[c])
+        and finite(c).sum() >= 2
+    ]
+    measured = [c for c in numeric if not is_counter(df[c], c) and not is_time_column(loaded, c)]
+    dates = [c for c in columns if pd.api.types.is_datetime64_any_dtype(df[c])]
+
+    def pick_y(x: str | None, candidates: list[str]) -> str | None:
+        for y in candidates:
+            if y == x:
+                continue
+            ok = finite(y)
+            if x is not None and x in numeric:
+                ok &= finite(x)
+            elif x is not None:
+                ok &= df[x].notna().to_numpy()
+            if ok.sum() >= 1:
+                return y
+        return None
+
+    for pool in (measured, numeric):
+        if dates:
+            y = pick_y(dates[0], pool)
+            if y:
+                return dates[0], (y,)
+            continue
+        for x in pool:
+            y = pick_y(x, pool)
+            if y:
+                return x, (y,)
+    if numeric:
+        return None, (numeric[0],)
+    return None, ()

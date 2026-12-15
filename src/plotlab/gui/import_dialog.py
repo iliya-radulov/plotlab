@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
@@ -59,6 +61,7 @@ class ImportDialog(QDialog):
         self._dates = (src.parse_dates, src.combine_date_time) if src else ((), None)
         self.last_preview: LoadedData | None = None
         self._quotechar: str | None = start.quotechar
+        self._hidden: set[str] = set(controller.hidden)
         self._loading = True  # no previews while the widgets are being built
         self.error: str | None = None
 
@@ -121,8 +124,23 @@ class ImportDialog(QDialog):
         prow = QHBoxLayout()
         for w in (self.presets, self.apply_preset_btn, self.delete_preset_btn):
             prow.addWidget(w)
+        controller = self.ctl
+        active = controller.active_preset()
+        self.remember = QCheckBox("Remember for this pattern")
+        self.remember.setToolTip(
+            "Save these import settings, the hidden columns and the last X/Y mapping\n"
+            "for files matching the pattern; they are used again when such a file is opened."
+        )
+        self.remember.setChecked(bool(active and active.remember))
+        self.remember_pattern = QLineEdit(
+            active.pattern if active else controller.default_pattern()
+        )
+        rrow = QHBoxLayout()
+        rrow.addWidget(self.remember)
+        rrow.addWidget(self.remember_pattern)
         pbox = QGroupBox("Presets")
         pl = QVBoxLayout(pbox)
+        pl.addLayout(rrow)
         pl.addLayout(prow)
         pl.addWidget(self.save_preset_btn)
 
@@ -147,6 +165,9 @@ class ImportDialog(QDialog):
         self.tabs = QTabWidget()
         self.tabs.addTab(self.table, f"Table preview (first {PREVIEW_ROWS} rows)")
         self.tabs.addTab(self.raw, f"Raw file (first {RAW_LINES} lines)")
+        self.column_list = QListWidget()
+        self.column_list.itemChanged.connect(self._column_toggled)
+        self.tabs.addTab(self.column_list, "Columns to show")
         right = QWidget()
         rl = QVBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
@@ -271,6 +292,7 @@ class ImportDialog(QDialog):
             return
         self.last_preview, self.error = d, None
         cols = d.columns()
+        self._fill_column_list(cols)
         self.model.set_frame(d.data[cols].head(PREVIEW_ROWS), header_labels(d, cols))
         self.table.resizeColumnsToContents()
         hidden = len(d.data.columns) - len(cols)
@@ -283,6 +305,34 @@ class ImportDialog(QDialog):
         msgs += [f"<span style='color:#a15c00'>⚠ {w}</span>" for w in d.meta.warnings]
         self.messages.setText("<br>".join(msgs))
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(True)
+
+    def _fill_column_list(self, cols: list[str]) -> None:
+        self.column_list.blockSignals(True)
+        self.column_list.clear()
+        for c in cols:
+            item = QListWidgetItem(c)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            hidden = c in self._hidden
+            item.setCheckState(Qt.CheckState.Unchecked if hidden else Qt.CheckState.Checked)
+            self.column_list.addItem(item)
+        self.column_list.blockSignals(False)
+
+    def _column_toggled(self, item: QListWidgetItem) -> None:
+        if item.checkState() == Qt.CheckState.Checked:
+            self._hidden.discard(item.text())
+        else:
+            self._hidden.add(item.text())
+
+    def hidden_columns(self) -> tuple[str, ...]:
+        """Columns unticked in "Columns to show" that exist with the current settings."""
+        if self.last_preview is None:
+            return tuple(sorted(self._hidden))
+        return tuple(c for c in self.last_preview.data.columns if c in self._hidden)
+
+    def set_hidden_columns(self, hidden) -> None:
+        self._hidden = set(hidden)
+        if self.last_preview is not None:
+            self._fill_column_list(self.last_preview.columns())
 
     def _show_raw(self) -> None:
         if self.ctl.path is None:
@@ -338,6 +388,8 @@ class ImportDialog(QDialog):
         for p in self.ctl.preset_list():
             if p.name == name:
                 self.set_options(p.options)
+                self.set_hidden_columns(p.hidden_columns)
+                self.remember_pattern.setText(p.pattern)
                 self.refresh_preview()
                 return
 
@@ -356,7 +408,13 @@ class ImportDialog(QDialog):
 
     def save_preset(self, name: str, pattern: str) -> None:
         try:
-            self.ctl.save_preset(name, pattern, self.options())
+            self.ctl.save_preset(
+                name,
+                pattern,
+                self.options(),
+                self.hidden_columns(),
+                remember=self.remember.isChecked(),
+            )
         except (ValueError, OSError) as e:
             self.messages.setText(f"<b style='color:#b00020'>Preset not saved:</b> {e}")
             return

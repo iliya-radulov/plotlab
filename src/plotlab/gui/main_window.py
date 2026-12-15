@@ -75,7 +75,7 @@ class MainWindow(QMainWindow):
         self.open_btn = QPushButton("Open…")
         self.import_btn = QPushButton("Import settings…")
         self.file_label = QLabel("No file open.", wordWrap=True)
-        self.show_empty = QCheckBox("Show empty columns")
+        self.show_empty = QCheckBox("Show hidden and empty columns")
         file_box = QGroupBox("File")
         fl = QVBoxLayout(file_box)
         row = QHBoxLayout()
@@ -203,11 +203,28 @@ class MainWindow(QMainWindow):
             return
         dlg = ImportDialog(self.ctl, self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
-            self.apply_import_options(dlg.options())
+            self.apply_import_dialog(dlg)
 
-    def apply_import_options(self, options) -> bool:
+    def apply_import_dialog(self, dlg: ImportDialog) -> bool:
+        """Use what the dialog shows: options, hidden columns, "Remember for this pattern"."""
+        if not self.apply_import_options(dlg.options(), dlg.hidden_columns()):
+            return False
         try:
-            result = self.ctl.apply_options(options)
+            if dlg.remember.isChecked():
+                p = self.ctl.remember(dlg.remember_pattern.text())
+                self.statusBar().showMessage(
+                    f"Remembered for {p.pattern} (preset {p.name!r}).", 8000
+                )
+            else:
+                self.ctl.forget()
+        except (ValueError, OSError) as e:
+            self.show_error("Could not save the preset", str(e))
+        self.file_label.setText(self.ctl.describe())
+        return True
+
+    def apply_import_options(self, options, hidden=None) -> bool:
+        try:
+            result = self.ctl.apply_options(options, hidden)
         except LoadError as e:
             self.show_error("Cannot read the file with these settings", str(e))
             return False
@@ -265,7 +282,7 @@ class MainWindow(QMainWindow):
             self.x_combo.setCurrentIndex(max(0, self.x_combo.findData(spec.x)))
 
             self.y_list.clear()
-            for c in ctl.plottable_columns():
+            for c in ctl.numeric_columns():
                 item = QListWidgetItem(ctl.label(c))
                 item.setData(Qt.ItemDataRole.UserRole, c)
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
@@ -275,7 +292,7 @@ class MainWindow(QMainWindow):
 
             self.color_combo.clear()
             self.color_combo.addItem(NONE, None)
-            for c in ctl.plottable_columns():
+            for c in ctl.numeric_columns():
                 self.color_combo.addItem(ctl.label(c), c)
             self.color_combo.setCurrentIndex(max(0, self.color_combo.findData(spec.color_by)))
 

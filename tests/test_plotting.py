@@ -136,6 +136,20 @@ def test_colorbar_label_has_unit_and_no_offset(fx):
     assert cbar.yaxis.get_major_formatter().get_useOffset() is False
 
 
+def test_no_offset_notation_for_time_stamps(fx):
+    d = load_file(fx("ppms_loop.dat"))
+    fig = Figure()
+    render(fig, d.data, PlotSpec("line", "Time Stamp (sec)", ("Temperature (K)",)), d.axis_label)
+    fig.canvas.draw()
+    ax = fig.axes[0]
+    for axis in (ax.xaxis, ax.yaxis):
+        fmt = axis.get_major_formatter()
+        assert fmt.get_useOffset() is False
+        assert fmt.get_offset() == ""  # no "+1.55e7" / "1e7" text at the axis end
+    labels = [t.get_text() for t in ax.get_xticklabels() if t.get_text()]
+    assert any(lbl.replace("\u2212", "-").replace(",", "").startswith("155") for lbl in labels)
+
+
 def test_parquet_datetime_axis(fx):
     d = load_file(fx("daily_prices.parquet"))
     fig = Figure()

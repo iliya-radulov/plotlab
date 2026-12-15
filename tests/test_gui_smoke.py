@@ -160,3 +160,29 @@ def test_apply_options_from_dialog_updates_window(win, fx):
     assert [win.x_combo.itemData(i) for i in range(win.x_combo.count())] == [None, "a", "b"]
     assert not win.apply_import_options(ImportOptions(skip_rows=-1))
     assert win.errors and "Invalid import settings" in win.errors[-1][1]
+
+
+def test_import_dialog_hide_columns_and_remember(win, fx):
+    win.open_path(fx("ppms_loop.dat"))
+    dlg = ImportDialog(win.ctl, win)
+    items = {
+        dlg.column_list.item(i).text(): dlg.column_list.item(i)
+        for i in range(dlg.column_list.count())
+    }
+    items["Time Stamp (sec)"].setCheckState(Qt.CheckState.Unchecked)
+    assert dlg.hidden_columns() == ("Time Stamp (sec)",)
+    dlg.remember.setChecked(True)
+    dlg.remember_pattern.setText("*.dat")
+    assert win.apply_import_dialog(dlg)
+    assert "Time Stamp (sec)" not in [win.x_combo.itemData(i) for i in range(win.x_combo.count())]
+    p = win.ctl.presets.get("*.dat")
+    assert p.remember and p.hidden_columns == ("Time Stamp (sec)",)
+    # a mapping change in the main window is remembered
+    win.x_combo.setCurrentIndex(win.x_combo.findData("Magnetic Field (Oe)"))
+    assert win.ctl.presets.get("*.dat").mapping["x"] == "Magnetic Field (Oe)"
+    # reopening the dialog shows the remembered state
+    dlg2 = ImportDialog(win.ctl, win)
+    assert dlg2.remember.isChecked() and dlg2.remember_pattern.text() == "*.dat"
+    assert dlg2.hidden_columns() == ("Time Stamp (sec)",)
+    dlg.close()
+    dlg2.close()

@@ -23,8 +23,12 @@ import pandas as pd
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
+from matplotlib.ticker import ScalarFormatter
 
 MAX_DISPLAY_POINTS = 200_000
+
+# PlotSpec fields that say which column goes where (remembered per file pattern).
+MAPPING_FIELDS = ("x", "ys", "color_by")
 
 
 @dataclass(frozen=True)
@@ -154,9 +158,19 @@ def _scatter(ax: Axes, curves: list[Curve], spec: PlotSpec, line: bool) -> list[
 
 def _colorbar(ax: Axes, mappable, curves: list[Curve]) -> None:
     cb = ax.figure.colorbar(mappable, ax=ax, label=curves[0].c_label)
-    fmt = cb.ax.yaxis.get_major_formatter()
-    if hasattr(fmt, "set_useOffset"):
-        fmt.set_useOffset(False)  # 299.95 rather than "-0.05 +3e2"
+    _plain_numbers(cb.ax.yaxis)
+
+
+# Plain numbers between 1e-4 and 1e10 (time stamps such as 3900000000 included);
+# outside that range the axis shows a power of ten. Never an offset ("+3.956e9").
+PLAIN_POWER_LIMITS = (-4, 10)
+
+
+def _plain_numbers(axis) -> None:
+    fmt = axis.get_major_formatter()
+    if isinstance(fmt, ScalarFormatter):
+        fmt.set_useOffset(False)
+        fmt.set_powerlimits(PLAIN_POWER_LIMITS)
 
 
 def plot_histogram(ax: Axes, curves: list[Curve], spec: PlotSpec) -> list[str]:
@@ -338,6 +352,9 @@ def _apply_axes(
         if data is not None and (data <= 0).any():
             result.warnings.append(f"Log scale on {axis}: values <= 0 are not shown.")
         (ax.set_xscale if axis == "x" else ax.set_yscale)("log")
+
+    for axis in (ax.xaxis, ax.yaxis):
+        _plain_numbers(axis)
 
     if any(v is not None for v in spec.xlim):
         ax.set_xlim(*spec.xlim)
