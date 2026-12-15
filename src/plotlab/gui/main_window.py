@@ -1,0 +1,424 @@
+"""Main window: controls on the left, plot (with toolbar) and data preview on the right.
+
+Every control change goes to the :class:`PlotController` and the plot is redrawn
+shortly after. Errors are shown in the window; they never close it.
+"""
+
+from __future__ import annotations
+
+import math
+import traceback
+from pathlib import Path
+
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
+from matplotlib.figure import Figure
+from PySide6.QtCore import QStandardPaths, Qt, QTimer
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSplitter,
+    QTableView,
+    QVBoxLayout,
+    QWidget,
+)
+
+from plotlab.gui.controller import PREVIEW_ROWS, PlotController
+from plotlab.gui.import_dialog import ImportDialog, header_labels
+from plotlab.gui.table_model import DataFrameModel
+from plotlab.loaders import LoadError, PresetStore
+from plotlab.plotting import PLOT_TYPES
+
+ROW_NUMBER = "(row number)"
+NONE = "(none)"
+FILE_FILTER = "Data files (*.csv *.CSV *.tsv *.txt *.dat *.xy *.parquet *.pq);;All files (*)"
+
+
+def default_preset_store() -> PresetStore:
+    folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppConfigLocation)
+    return PresetStore(Path(folder or Path.home() / ".plotlab") / "import_presets.json")
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, controller: PlotController | None = None):
+        super().__init__()
+        self.ctl = controller or PlotController(default_preset_store())
+        self.setWindowTitle("PlotLab")
+        self.resize(1300, 850)
+        self.setAcceptDrops(True)
+        self._updating = False
+        self._last_dir = str(Path.home())
+        self.last_result = None
+
+        self._replot_timer = QTimer(self, singleShot=True, interval=80)
+        self._replot_timer.timeout.connect(self.replot)
+        self._build()
+        self._refresh_controls()
+        self.statusBar().showMessage("Open a file (button or drag and drop).")
+
+    # ------------------------------------------------------------ layout
+
+    def _build(self) -> None:
+        # file
+        self.open_btn = QPushButton("Open…")
+        self.import_btn = QPushButton("Import settings…")
+        self.file_label = QLabel("No file open.", wordWrap=True)
+        self.show_empty = QCheckBox("Show empty columns")
+        file_box = QGroupBox("File")
+        fl = QVBoxLayout(file_box)
+        row = QHBoxLayout()
+        row.addWidget(self.open_btn)
+        row.addWidget(self.import_btn)
+        fl.addLayout(row)
+        fl.addWidget(self.file_label)
+        fl.addWidget(self.show_empty)
+
+        # mapping
+        self.plot_type = QComboBox()
+        self.plot_type.addItems(list(PLOT_TYPES))
+        self.x_combo = QComboBox()
+        self.y_list = QListWidget()
+        self.y_list.setMinimumHeight(160)
+        self.color_combo = QComboBox()
+        map_box = QGroupBox("Columns")
+        ml = QFormLayout(map_box)
+        ml.addRow("Plot type", self.plot_type)
+        ml.addRow("X", self.x_combo)
+        ml.addRow(QLabel("Y (tick one or more)"))
+        ml.addRow(self.y_list)
+        ml.addRow("Color by", self.color_combo)
+
+        # axes
+        self.title_edit = QLineEdit()
+        self.xlabel_edit = QLineEdit(placeholderText="auto (column and unit)")
+        self.ylabel_edit = QLineEdit(placeholderText="auto")
+        self.xlog = QCheckBox("log")
+        self.ylog = QCheckBox("log")
+        self.xmin, self.xmax, self.ymin, self.ymax = (
+            QLineEdit(placeholderText="auto") for _ in range(4)
+        )
+        self.grid = QCheckBox("Grid")
+        self.legend = QCheckBox("Legend")
+        axes_box = QGroupBox("Axes")
+        al = QFormLayout(axes_box)
+        al.addRow("Title", self.title_edit)
+        al.addRow("X label", self.xlabel_edit)
+        al.addRow("Y label", self.ylabel_edit)
+        al.addRow("X scale", self.xlog)
+        al.addRow("Y scale", self.ylog)
+        al.addRow("X min / max", _pair(self.xmin, self.xmax))
+        al.addRow("Y min / max", _pair(self.ymin, self.ymax))
+        al.addRow(_pair(self.grid, self.legend))
+
+        self.messages = QLabel(wordWrap=True)
+        self.messages.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        for w in (file_box, map_box, axes_box, self.messages):
+            ll.addWidget(w)
+        ll.addStretch()
+        scroll = QScrollArea()
+        scroll.setWidget(left)
+        scroll.setWidgetResizable(True)
+        scroll.setMinimumWidth(330)
+
+        # plot + preview
+        self.figure = Figure(layout="constrained")
+        self.canvas = FigureCanvasQTAgg(self.figure)
+        self.toolbar = NavigationToolbar2QT(self.canvas, self)
+        plot_w = QWidget()
+        pl = QVBoxLayout(plot_w)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.addWidget(self.toolbar)
+        pl.addWidget(self.canvas)
+        self.model = DataFrameModel()
+        self.table = QTableView()
+        self.table.setModel(self.model)
+        right = QSplitter(Qt.Orientation.Vertical)
+        right.addWidget(plot_w)
+        right.addWidget(self.table)
+        right.setSizes([600, 220])
+
+        main = QSplitter()
+        main.addWidget(scroll)
+        main.addWidget(right)
+        main.setStretchFactor(1, 1)
+        main.setSizes([360, 940])
+        self.setCentralWidget(main)
+
+        # signals
+        self.open_btn.clicked.connect(self.ask_open)
+        self.import_btn.clicked.connect(self.open_import_dialog)
+        self.show_empty.toggled.connect(self._on_show_empty)
+        self.plot_type.currentTextChanged.connect(self._on_mapping)
+        self.x_combo.currentIndexChanged.connect(self._on_mapping)
+        self.color_combo.currentIndexChanged.connect(self._on_mapping)
+        self.y_list.itemChanged.connect(self._on_mapping)
+        for w in (self.title_edit, self.xlabel_edit, self.ylabel_edit):
+            w.textChanged.connect(self._on_axes)
+        for w in (self.xmin, self.xmax, self.ymin, self.ymax):
+            w.textChanged.connect(self._on_axes)
+        for w in (self.xlog, self.ylog, self.grid, self.legend):
+            w.toggled.connect(self._on_axes)
+
+    # ------------------------------------------------------------ files
+
+    def ask_open(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Open data file", self._last_dir, FILE_FILTER)
+        if path:
+            self.open_path(path)
+
+    def open_path(self, path: str | Path) -> bool:
+        try:
+            result = self.ctl.open(path)
+        except LoadError as e:
+            self.show_error("Cannot open file", str(e))
+            return False
+        except Exception as e:  # noqa: BLE001 - never let a bad file close the window
+            self.show_error(
+                "Cannot open file", f"Unexpected error: {e}\n\n{traceback.format_exc()}"
+            )
+            return False
+        self._last_dir = str(Path(path).parent)
+        self._after_load(result.warnings)
+        if result.preset:
+            self.statusBar().showMessage(f"Import preset {result.preset!r} applied.", 8000)
+        return True
+
+    def open_import_dialog(self) -> None:
+        if not self.ctl.is_text:
+            return
+        dlg = ImportDialog(self.ctl, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.apply_import_options(dlg.options())
+
+    def apply_import_options(self, options) -> bool:
+        try:
+            result = self.ctl.apply_options(options)
+        except LoadError as e:
+            self.show_error("Cannot read the file with these settings", str(e))
+            return False
+        self._after_load(result.warnings)
+        return True
+
+    def _after_load(self, warnings: list[str]) -> None:
+        self._refresh_controls()
+        self._set_messages(warnings)
+        self.replot()
+
+    def show_error(self, title: str, text: str) -> None:
+        self.statusBar().showMessage(f"{title}: {text.splitlines()[0]}", 15000)
+        QMessageBox.warning(self, title, text)
+
+    # drag and drop
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if _local_files(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        files = _local_files(event.mimeData())
+        if not files:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        self.open_path(files[0])
+        if len(files) > 1:
+            self.statusBar().showMessage(
+                f"Opened {Path(files[0]).name}; only one file at a time for now.", 8000
+            )
+
+    # ------------------------------------------------------------ controls <-> controller
+
+    def _refresh_controls(self) -> None:
+        """Fill every control from the controller's state."""
+        self._updating = True
+        try:
+            ctl, spec = self.ctl, self.ctl.spec
+            has_file = ctl.loaded is not None
+            self.import_btn.setEnabled(ctl.is_text)
+            self.import_btn.setToolTip(
+                "" if ctl.is_text or not has_file else "Only text files have import settings."
+            )
+            self.file_label.setText(ctl.describe())
+            self.setWindowTitle(f"PlotLab: {ctl.path.name}" if ctl.path else "PlotLab")
+
+            self.plot_type.setCurrentText(spec.plot_type)
+            self.x_combo.clear()
+            self.x_combo.addItem(ROW_NUMBER, None)
+            for c in ctl.columns():
+                self.x_combo.addItem(ctl.label(c), c)
+            self.x_combo.setCurrentIndex(max(0, self.x_combo.findData(spec.x)))
+
+            self.y_list.clear()
+            for c in ctl.plottable_columns():
+                item = QListWidgetItem(ctl.label(c))
+                item.setData(Qt.ItemDataRole.UserRole, c)
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                checked = c in spec.ys
+                item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+                self.y_list.addItem(item)
+
+            self.color_combo.clear()
+            self.color_combo.addItem(NONE, None)
+            for c in ctl.plottable_columns():
+                self.color_combo.addItem(ctl.label(c), c)
+            self.color_combo.setCurrentIndex(max(0, self.color_combo.findData(spec.color_by)))
+
+            self.title_edit.setText(spec.title)
+            self.xlabel_edit.setText(spec.xlabel)
+            self.ylabel_edit.setText(spec.ylabel)
+            self.xlog.setChecked(spec.xlog)
+            self.ylog.setChecked(spec.ylog)
+            for edit, v in zip(
+                (self.xmin, self.xmax, self.ymin, self.ymax), (*spec.xlim, *spec.ylim), strict=True
+            ):
+                edit.setText("" if v is None else f"{v:g}")
+            self.grid.setChecked(spec.grid)
+            self.legend.setChecked(spec.legend)
+            self._fill_table()
+        finally:
+            self._updating = False
+
+    def _fill_table(self) -> None:
+        if self.ctl.loaded is None:
+            self.model.set_frame(self.model.frame().iloc[0:0])
+            return
+        df = self.ctl.preview_table(PREVIEW_ROWS)
+        self.model.set_frame(df, header_labels(self.ctl.loaded, list(df.columns)))
+        self.table.resizeColumnsToContents()
+
+    def checked_ys(self) -> list[str]:
+        out = []
+        for i in range(self.y_list.count()):
+            item = self.y_list.item(i)
+            if item.checkState() == Qt.CheckState.Checked:
+                out.append(item.data(Qt.ItemDataRole.UserRole))
+        return out
+
+    def _on_show_empty(self, show: bool) -> None:
+        self.ctl.set_show_empty(show)
+        self._refresh_controls()
+        self.schedule_replot()
+
+    def _on_mapping(self, *_args) -> None:
+        if self._updating:
+            return
+        self.ctl.update_spec(
+            plot_type=self.plot_type.currentText(),
+            x=self.x_combo.currentData(),
+            ys=self.checked_ys(),
+            color_by=self.color_combo.currentData(),
+        )
+        self.schedule_replot()
+
+    def _on_axes(self, *_args) -> None:
+        if self._updating:
+            return
+        bad = []
+        lims = []
+        for name, edit in (
+            ("X min", self.xmin),
+            ("X max", self.xmax),
+            ("Y min", self.ymin),
+            ("Y max", self.ymax),
+        ):
+            v = _parse_limit(edit.text())
+            if v is _BAD:
+                bad.append(name)
+                edit.setStyleSheet("background: #fde2e2")
+                v = None
+            else:
+                edit.setStyleSheet("")
+            lims.append(v)
+        self.ctl.update_spec(
+            title=self.title_edit.text(),
+            xlabel=self.xlabel_edit.text(),
+            ylabel=self.ylabel_edit.text(),
+            xlog=self.xlog.isChecked(),
+            ylog=self.ylog.isChecked(),
+            xlim=(lims[0], lims[1]),
+            ylim=(lims[2], lims[3]),
+            grid=self.grid.isChecked(),
+            legend=self.legend.isChecked(),
+        )
+        if bad:
+            self.statusBar().showMessage(f"Not a number: {', '.join(bad)} (ignored).", 6000)
+        self.schedule_replot()
+
+    # ------------------------------------------------------------ plotting
+
+    def schedule_replot(self) -> None:
+        self._replot_timer.start()
+
+    def replot(self) -> None:
+        self._replot_timer.stop()
+        try:
+            result = self.ctl.render(self.figure)
+        except Exception as e:  # noqa: BLE001 - a plot error must not close the window
+            self.figure.clear()
+            self.canvas.draw_idle()
+            self.last_result = None
+            self._set_messages([f"Could not draw the plot: {e}"])
+            self.statusBar().showMessage(f"Plot error: {e}")
+            return
+        self.last_result = result
+        self.canvas.draw_idle()
+        self.toolbar.update()  # new home view for zoom/pan
+        if self.ctl.loaded is not None:
+            load_warnings = list(self.ctl.loaded.meta.warnings)
+            self._set_messages(load_warnings + result.warnings)
+            self.statusBar().showMessage(f"{self.ctl.describe()}. {result.status()}")
+
+    def _set_messages(self, msgs: list[str]) -> None:
+        seen = list(dict.fromkeys(msgs))
+        self.messages.setText(
+            "<br>".join(f"<span style='color:#a15c00'>⚠ {m}</span>" for m in seen)
+        )
+
+
+# ---------------------------------------------------------------- helpers
+
+_BAD = object()
+
+
+def _parse_limit(text: str):
+    text = text.strip().replace(",", ".")
+    if not text:
+        return None
+    try:
+        v = float(text)
+    except ValueError:
+        return _BAD
+    return v if math.isfinite(v) else _BAD
+
+
+def _pair(a: QWidget, b: QWidget) -> QWidget:
+    w = QWidget()
+    lay = QHBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.addWidget(a)
+    lay.addWidget(b)
+    return w
+
+
+def _local_files(mime) -> list[str]:
+    if not mime.hasUrls():
+        return []
+    return [
+        u.toLocalFile() for u in mime.urls() if u.isLocalFile() and Path(u.toLocalFile()).is_file()
+    ]

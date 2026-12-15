@@ -39,6 +39,7 @@ __all__ = [
     "PresetStore",
     "LOADERS",
     "detect_options",
+    "is_text_format",
     "load",
     "load_file",
     "register_loader",

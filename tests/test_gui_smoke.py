@@ -1,0 +1,162 @@
+"""Smoke tests of the real Qt widgets, on the offscreen platform (no visible window)."""
+
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest  # noqa: E402
+
+pytest.importorskip("PySide6")
+
+from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl  # noqa: E402
+from PySide6.QtGui import QDropEvent  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from plotlab.gui.controller import PlotController  # noqa: E402
+from plotlab.gui.import_dialog import ImportDialog  # noqa: E402
+from plotlab.gui.main_window import MainWindow  # noqa: E402
+from plotlab.loaders import ImportOptions, PresetStore, detect_options  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def win(qapp, tmp_path):
+    w = MainWindow(PlotController(PresetStore(tmp_path / "presets.json")))
+    w.errors = []
+    w.show_error = lambda title, text: w.errors.append((title, text))
+    yield w
+    w.close()
+
+
+def _check(win, *names):
+    for i in range(win.y_list.count()):
+        item = win.y_list.item(i)
+        on = item.data(Qt.ItemDataRole.UserRole) in names
+        item.setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+
+
+def test_open_plot_and_switch_types(win, fx):
+    assert win.open_path(fx("sps_log.csv"))
+    assert win.import_btn.isEnabled()
+    assert win.x_combo.findText("AV Force (kN)") >= 0  # units shown in lists
+    win.x_combo.setCurrentIndex(win.x_combo.findData("Process time (s)"))
+    _check(win, "AV Force", "SV Temperature")
+    assert set(win.checked_ys()) == {"AV Force", "SV Temperature"}
+    for kind in ("line", "scatter", "line+markers", "histogram", "bar"):
+        win.plot_type.setCurrentText(kind)
+        win.replot()
+        assert win.ctl.spec.plot_type == kind
+        assert win.last_result is not None, kind
+    assert win.model.rowCount() == 50  # preview table
+    assert win.errors == []
+
+
+def test_axis_controls_reach_the_plot(win, fx):
+    win.open_path(fx("xrd_pattern.xy"))
+    win.ylog.setChecked(True)
+    win.title_edit.setText("XRD")
+    win.xmin.setText("6")
+    win.xmax.setText("oops")  # ignored, marked red, no crash
+    win.replot()
+    ax = win.figure.axes[0]
+    assert ax.get_yscale() == "log" and ax.get_title() == "XRD"
+    assert ax.get_xlim()[0] == 6
+    assert win.ctl.spec.xlim == (6.0, None)
+
+
+def test_parquet_disables_import_settings(win, fx):
+    win.open_path(fx("daily_prices.parquet"))
+    assert not win.import_btn.isEnabled()
+    win.replot()
+    assert len(win.figure.axes[0].lines) == 1
+
+
+def test_broken_file_shows_error_and_keeps_running(win, fx):
+    win.open_path(fx("xrd_pattern.xy"))
+    assert not win.open_path(fx("broken_binary.dat"))
+    assert win.errors and "binary" in win.errors[0][1]
+    assert win.ctl.path.name == "xrd_pattern.xy"
+
+
+def test_drop_file_opens_it(win, fx):
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(fx("monthly_counts.csv")))])
+    ev = QDropEvent(
+        QPointF(10, 10),
+        Qt.DropAction.CopyAction,
+        mime,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    win.dropEvent(ev)
+    assert win.ctl.path.name == "monthly_counts.csv"
+    assert win.ctl.spec.x == "Month"
+
+
+def test_import_dialog_roundtrip_and_live_preview(qapp, fx, tmp_path):
+    ctl = PlotController(PresetStore(tmp_path / "presets.json"))
+    for name in ("sps_log.csv", "xrd_pattern.xy", "ppms_loop_header.dat"):
+        ctl.open(fx(name))
+        dlg = ImportDialog(ctl)
+        assert dlg.options() == ctl.options, name  # widgets show exactly the options in use
+        assert dlg.error is None and dlg.model.rowCount() > 0
+        dlg.close()
+
+    ctl.open(fx("sps_log.csv"))
+    dlg = ImportDialog(ctl)
+    dlg.decimal.setCurrentIndex(dlg.decimal.findData("."))
+    dlg.refresh_preview()
+    assert "try ','" in dlg.messages.text()
+
+    dlg.has_units.setChecked(False)
+    dlg.skip_rows.setValue(1)
+    dlg.refresh_preview()
+    assert dlg.options().skip_rows == 1 and dlg.options().units_row is None
+
+    dlg.convert_dates.setChecked(False)
+    assert dlg.options().combine_date_time is None
+    dlg.convert_dates.setChecked(True)
+    assert dlg.options().combine_date_time == ("Datum", "Zeit")
+
+    dlg.delimiter.setCurrentIndex(dlg.delimiter.findData("\t"))
+    dlg.refresh_preview()
+    assert "single column (delimiter: tab)" in dlg.messages.text()
+
+    dlg.has_header.setChecked(True)
+    dlg.header_row.setValue(5000)  # beyond the end: error shown, OK disabled
+    dlg.refresh_preview()
+    assert dlg.error and "does not exist" in dlg.error
+    assert not dlg.buttons.button(dlg.buttons.StandardButton.Ok).isEnabled()
+
+    dlg.reset_to_detected()
+    assert dlg.options() == ctl.detected and dlg.error is None
+    dlg.close()
+
+
+def test_import_dialog_presets(qapp, fx, tmp_path):
+    ctl = PlotController(PresetStore(tmp_path / "presets.json"))
+    ctl.open(fx("xrd_pattern.xy"))
+    dlg = ImportDialog(ctl)
+    dlg.names.setPlainText("2theta (deg)\nIntensity (counts)")
+    dlg.refresh_preview()
+    assert list(dlg.last_preview.data.columns) == ["2theta (deg)", "Intensity (counts)"]
+    dlg.save_preset("XRD", "*.xy")
+    assert dlg.presets.count() == 1
+    dlg.reset_to_detected()
+    dlg.apply_selected_preset()
+    assert dlg.options().column_names == ("2theta (deg)", "Intensity (counts)")
+    dlg.close()
+    assert ctl.open(fx("xrd_pattern.xy")).preset == "XRD"  # used next time a *.xy is opened
+
+
+def test_apply_options_from_dialog_updates_window(win, fx):
+    win.open_path(fx("xrd_pattern.xy"))
+    opts, _ = detect_options(fx("xrd_pattern.xy"))
+    assert win.apply_import_options(opts.with_changes(column_names=("a", "b")))
+    assert [win.x_combo.itemData(i) for i in range(win.x_combo.count())] == [None, "a", "b"]
+    assert not win.apply_import_options(ImportOptions(skip_rows=-1))
+    assert win.errors and "Invalid import settings" in win.errors[-1][1]

@@ -1,6 +1,33 @@
 # PlotLab
 
-A small desktop tool for plotting data files. **Status: Phase 1 (data layer, no GUI).**
+A small desktop tool for plotting data files. **Status: Phase 2 (basic GUI).**
+
+## Run the app
+
+```bash
+cd ~/Documents/plotlab
+source .venv/bin/activate
+plotlab                      # or: python -m plotlab
+plotlab data/sps_log.csv   # open a file at start
+```
+
+Open a file with **Open…** or by dropping it on the window. Pick the plot type,
+X, one or more Y columns (tick them) and optionally a "color by" column; the
+plot redraws at once. Axis options: title, labels (blank = column name with
+unit), log scales, limits (blank = auto), grid, legend. The matplotlib toolbar
+above the plot zooms, pans and saves the figure. The first 100 rows are shown
+under the plot.
+
+**Import settings…** (text files only) shows what was detected and every
+import option, with a live table preview and the raw lines of the file.
+Presets save the options under a name and a file pattern (`*.xy`); a matching
+preset is applied automatically the next time such a file is opened. Presets
+are stored in `~/Library/Preferences/PlotLab/PlotLab/import_presets.json` on macOS and
+`~/.config/PlotLab/PlotLab/import_presets.json` on Linux.
+
+With more than 200,000 points (line / scatter / line+markers), the plot shows a
+min/max envelope of the data and the status bar says so; the data itself is not
+changed.
 
 ## Setup
 
@@ -91,7 +118,11 @@ Named presets per file pattern (`*.xy`) are stored with
 
 ```
 src/plotlab/loaders/   data layer (Phase 1)
+src/plotlab/plotting.py  PlotSpec + one function per plot type (PLOT_TYPES), no Qt
+src/plotlab/gui/controller.py  all GUI logic (PlotController), no Qt, tested directly
+src/plotlab/gui/       Qt widgets: main_window.py, import_dialog.py, table_model.py
 tests/                 pytest; tests/fixtures/ = 50-row copies of data/ + broken files
+                       test_gui_smoke.py runs the real widgets on Qt's offscreen platform
 tests/make_fixtures.py regenerates the fixtures from data/
 data/                  real samples (not modified, not committed)
 ```
