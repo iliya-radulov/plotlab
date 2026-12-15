@@ -1,0 +1,79 @@
+# PlotLab
+
+A small desktop tool for plotting data files. **Status: Phase 1 (data layer, no GUI).**
+
+## Setup
+
+```bash
+cd ~/Documents/plotlab
+python3.12 -m venv .venv          # 3.11 and 3.13 also work; not 3.14
+source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+## Run the tests and the linter
+
+```bash
+pytest -q
+ruff check . && ruff format --check .
+```
+
+`tests/test_full_samples.py` also loads the full-size files in `data/` and is
+skipped for any file that is not there.
+
+## Using the data layer
+
+```python
+from plotlab.loaders import detect_options, load_file
+
+opts, report = detect_options("data/sps_log.csv")
+print(opts.describe())   # encoding=iso-8859-1, delimiter=semicolon, decimal=',', ...
+print(report.notes)      # what detection decided, in words
+
+d = load_file("data/sps_log.csv", opts)        # or load_file(path) to auto-detect
+d.data                                           # pandas DataFrame (all columns)
+d.columns()                                      # names, completely empty columns hidden
+d.columns(show_empty=True)
+d.meta.units["AV Force"]                         # "kN"
+d.axis_label("AV Force")                         # "AV Force (kN)"
+d.meta.header_lines, d.meta.comment_lines, d.meta.footer_lines, d.meta.warnings
+
+# override anything and re-read
+d = load_file("data/xrd_pattern.xy", opts := detect_options("data/xrd_pattern.xy")[0].with_changes(
+    column_names=("2theta (deg)", "Intensity (counts)")))
+```
+
+`load(path, options=None)` returns just the DataFrame.
+
+### Loaders
+
+| Extension | Loader |
+|---|---|
+| `.parquet`, `.pq` | Parquet. A non-default index (e.g. `datetime_utc`) becomes an ordinary column. |
+| `.xy` | Text, delimiter fixed to "any whitespace". |
+| `.tsv` | Text, delimiter fixed to tab. |
+| anything else (`.csv`, `.dat`, `.txt`, ...) | Text, layout sniffed from the content. |
+
+New loaders: `plotlab.loaders.register_loader(".ext", func)`.
+
+### Import options (`ImportOptions`)
+
+`encoding`, `delimiter` (`,` `;` `\t` or `"whitespace"`), `decimal`, `skip_rows`,
+`header_row` (or `None` -> `col1, col2, ...`), `units_row`, `comment_prefix`,
+`skip_footer`, `column_names` (override), `quotechar`, `parse_dates`,
+`combine_date_time`. Row numbers are 1-based and counted after `skip_rows`.
+Auto-detection only fills these in; the rules are documented at the top of
+`src/plotlab/loaders/sniff.py`.
+
+Named presets per file pattern (`*.xy`) are stored with
+`plotlab.loaders.PresetStore(path).save(name, pattern, options)` and found with
+`.match(filename)`.
+
+## Layout
+
+```
+src/plotlab/loaders/   data layer (Phase 1)
+tests/                 pytest; tests/fixtures/ = 50-row copies of data/ + broken files
+tests/make_fixtures.py regenerates the fixtures from data/
+data/                  real samples (not modified, not committed)
+```
