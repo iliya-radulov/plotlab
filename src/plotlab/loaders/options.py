@@ -67,6 +67,27 @@ class ImportOptions:
                 d[key] = tuple(d[key])
         return cls(**d)
 
+    def problems(self) -> list[str]:
+        """Settings that cannot work, as messages for the user (empty list = fine)."""
+        out = []
+        for name, label in (("skip_rows", "Skip first lines"), ("skip_footer", "Skip last lines")):
+            value = getattr(self, name)
+            if not isinstance(value, int) or value < 0:
+                out.append(f"{label} must be 0 or more (got {value!r}).")
+        for name, label in (("header_row", "Header row"), ("units_row", "Units row")):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, int) or value < 1):
+                out.append(f"{label} must be 1 or more, or none (got {value!r}).")
+        if self.header_row is not None and self.header_row == self.units_row:
+            out.append(f"Header row and units row are both {self.header_row}.")
+        if not self.delimiter:
+            out.append("The delimiter is empty.")
+        if self.decimal not in (".", ","):
+            out.append(f"Decimal separator must be '.' or ',' (got {self.decimal!r}).")
+        if self.decimal == self.delimiter:
+            out.append(f"Delimiter and decimal separator are both {self.decimal!r}.")
+        return out
+
     def describe(self) -> str:
         """One-line human summary, for status bars and reports."""
         parts = [

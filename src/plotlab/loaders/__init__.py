@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from .options import WHITESPACE, DetectionReport, ImportOptions
+from .options import DELIMITER_LABELS, WHITESPACE, DetectionReport, ImportOptions
 from .parquet import load_parquet
 from .presets import ImportPreset, PresetStore
 from .result import LoadedData, LoadError, Metadata
@@ -79,8 +79,25 @@ def load_file(path: str | Path, options: ImportOptions | None = None) -> LoadedD
     path = Path(path)
     loader = LOADERS.get(path.suffix.lower())
     if loader is not None:
-        return loader(path)
-    return load_text(path, options, delimiter_hint=DELIMITER_BY_EXTENSION.get(path.suffix.lower()))
+        loaded = loader(path)
+    else:
+        hint = DELIMITER_BY_EXTENSION.get(path.suffix.lower())
+        loaded = load_text(path, options, delimiter_hint=hint)
+    _check_result(loaded)
+    return loaded
+
+
+def _check_result(loaded: LoadedData) -> None:
+    """Warnings that apply to every format."""
+    if loaded.data.shape[1] == 1:
+        hint = ""
+        if loaded.meta.options is not None:
+            label = DELIMITER_LABELS.get(loaded.meta.options.delimiter)
+            hint = f" (delimiter: {label or repr(loaded.meta.options.delimiter)})"
+        loaded.meta.warnings.append(
+            f"The file was read as a single column{hint}. Check the delimiter in the "
+            "import settings."
+        )
 
 
 def load(path: str | Path, options: ImportOptions | None = None) -> pd.DataFrame:

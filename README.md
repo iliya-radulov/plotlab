@@ -27,20 +27,24 @@ skipped for any file that is not there.
 from plotlab.loaders import detect_options, load_file
 
 opts, report = detect_options("data/sps_log.csv")
-print(opts.describe())   # encoding=iso-8859-1, delimiter=semicolon, decimal=',', ...
-print(report.notes)      # what detection decided, in words
+print(opts.describe())  # encoding=iso-8859-1, delimiter=semicolon, decimal=',', ...
+print(report.notes)  # what detection decided, in words
 
-d = load_file("data/sps_log.csv", opts)        # or load_file(path) to auto-detect
-d.data                                           # pandas DataFrame (all columns)
-d.columns()                                      # names, completely empty columns hidden
+d = load_file("data/sps_log.csv", opts)  # or load_file(path) to auto-detect
+d.data  # pandas DataFrame (all columns)
+d.columns()  # names, completely empty columns hidden
 d.columns(show_empty=True)
-d.meta.units["AV Force"]                         # "kN"
-d.axis_label("AV Force")                         # "AV Force (kN)"
+d.meta.units["AV Force"]  # "kN"
+d.axis_label("AV Force")  # "AV Force (kN)"
 d.meta.header_lines, d.meta.comment_lines, d.meta.footer_lines, d.meta.warnings
 
 # override anything and re-read
-d = load_file("data/xrd_pattern.xy", opts := detect_options("data/xrd_pattern.xy")[0].with_changes(
-    column_names=("2theta (deg)", "Intensity (counts)")))
+d = load_file(
+    "data/xrd_pattern.xy",
+    opts := detect_options("data/xrd_pattern.xy")[0].with_changes(
+        column_names=("2theta (deg)", "Intensity (counts)")
+    ),
+)
 ```
 
 `load(path, options=None)` returns just the DataFrame.
@@ -64,6 +68,20 @@ New loaders: `plotlab.loaders.register_loader(".ext", func)`.
 `combine_date_time`. Row numbers are 1-based and counted after `skip_rows`.
 Auto-detection only fills these in; the rules are documented at the top of
 `src/plotlab/loaders/sniff.py`.
+
+`ImportOptions.problems()` lists settings that cannot work (negative skip counts,
+header row 0, header row = units row, ...); loading with such options raises `LoadError`.
+
+### Warnings and derived columns
+
+`d.meta.warnings` explains suspicious results without failing:
+numeric-looking text columns (wrong decimal separator, with a suggestion), a result
+with a single column (check the delimiter), and a units row that contains numbers.
+
+Derived columns are inserted right after their source, which is kept:
+`Datum` + `Zeit` -> `Datetime`, `Elapsed (s)` (SPS logs); `P.Zeit` (hh:mm:ss) ->
+`Process time (s)`; PPMS `Time Stamp (sec)` -> `Relative time (s)` (0 at the first row).
+They are listed in `d.meta.derived_columns`.
 
 Named presets per file pattern (`*.xy`) are stored with
 `plotlab.loaders.PresetStore(path).save(name, pattern, options)` and found with

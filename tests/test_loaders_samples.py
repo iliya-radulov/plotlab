@@ -35,7 +35,7 @@ def test_ppms_vsm_comma_dat(fx):
         1,
     )
     df = d.data
-    assert df.shape == (50, 58)
+    assert df.shape == (50, 58 + 1)  # + "Relative time (s)"
     # names with apostrophe, double quote and micro sign survive intact
     assert "Coil Signal' (mV)" in df.columns
     assert 'Coil Signal" (mV)' in df.columns
@@ -50,7 +50,7 @@ def test_ppms_vsm_comma_dat(fx):
     assert "Map 20 ()" in d.meta.empty_columns
     assert "Map 20 ()" not in d.columns()
     assert "Map 20 ()" in d.columns(show_empty=True)
-    assert len(d.columns()) == 58 - len(d.meta.empty_columns)
+    assert len(d.columns()) == 59 - len(d.meta.empty_columns)
 
 
 def test_ppms_with_quantum_design_header_block(fx):
@@ -108,7 +108,7 @@ def test_sps_log_semicolon_decimal_comma_units_row(fx, name):
     assert df["Elapsed (s)"].iloc[0] == 0
     assert df["Elapsed (s)"].iloc[49] == 49
     assert d.unit("Elapsed (s)") == "s"
-    assert d.meta.derived_columns == ["Datetime", "Elapsed (s)"]
+    assert d.meta.derived_columns == ["Datetime", "Elapsed (s)", "Process time (s)"]
 
 
 def test_sps_first_timestamp(fx):

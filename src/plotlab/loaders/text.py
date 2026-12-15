@@ -10,6 +10,7 @@ from pathlib import Path
 import pandas as pd
 
 from . import sniff
+from .derived import add_derived_columns
 from .options import WHITESPACE, DetectionReport, ImportOptions
 from .result import LoadedData, LoadError, Metadata, unit_from_name
 
@@ -57,7 +58,7 @@ def load_text(
 
 
 def _read_with_meta(raw: bytes, opts: ImportOptions, path: Path) -> tuple[pd.DataFrame, Metadata]:
-    df, units, header_lines, comment_lines, footer_lines = _read(raw, opts, path.name)
+    df, units, header_lines, comment_lines, footer_lines, warnings = _read(raw, opts, path.name)
     meta = Metadata(
         source=path,
         format="text",
@@ -66,7 +67,9 @@ def _read_with_meta(raw: bytes, opts: ImportOptions, path: Path) -> tuple[pd.Dat
         comment_lines=comment_lines,
         footer_lines=footer_lines,
         options=opts,
+        warnings=warnings,
     )
+    _warn_wrong_decimal(df, opts, meta)
 
     for col in opts.parse_dates:
         if col not in df.columns:
@@ -79,6 +82,7 @@ def _read_with_meta(raw: bytes, opts: ImportOptions, path: Path) -> tuple[pd.Dat
 
     if opts.combine_date_time:
         _combine_date_time(df, meta, *opts.combine_date_time)
+    add_derived_columns(df, meta)
 
     meta.empty_columns = [c for c in df.columns if _is_empty(df[c])]
     meta.date_columns = [c for c in df.columns if pd.api.types.is_datetime64_any_dtype(df[c])]
@@ -91,7 +95,11 @@ def _read_with_meta(raw: bytes, opts: ImportOptions, path: Path) -> tuple[pd.Dat
 
 def _read(
     raw: bytes, opts: ImportOptions, name: str
-) -> tuple[pd.DataFrame, dict[str, str], list[str], list[str], list[str]]:
+) -> tuple[pd.DataFrame, dict[str, str], list[str], list[str], list[str], list[str]]:
+    problems = opts.problems()
+    if problems:
+        raise LoadError("Invalid import settings: " + " ".join(problems))
+    warnings: list[str] = []
     lines = sniff.split_lines(sniff.decode(raw, opts.encoding, name))
     while lines and not lines[-1].strip():
         lines.pop()
@@ -146,12 +154,19 @@ def _read(
         for col, u in zip(names, unit_cells, strict=False):
             if u:
                 units[col] = u
+        numbers = [u for u in unit_cells if sniff.is_number(u, opts.decimal)]
+        if numbers:
+            warnings.append(
+                f"Units row {opts.units_row} contains numbers ({', '.join(numbers[:3])}"
+                f"{', ...' if len(numbers) > 3 else ''}). It may be a data row: "
+                "check the units row setting."
+            )
     else:
         for col in names:
             u = unit_from_name(col)
             if u:
                 units[col] = u
-    return df, units, header_lines, comments, footer
+    return df, units, header_lines, comments, footer, warnings
 
 
 def _parse(lines: list[str], names: list[str], opts: ImportOptions, name: str) -> pd.DataFrame:
@@ -179,6 +194,28 @@ def _parse(lines: list[str], names: list[str], opts: ImportOptions, name: str) -
         if df[col].dtype == object or pd.api.types.is_string_dtype(df[col]):
             df[col] = df[col].map(lambda v: v.strip() if isinstance(v, str) else v)
     return df
+
+
+def _warn_wrong_decimal(df: pd.DataFrame, opts: ImportOptions, meta: Metadata) -> None:
+    """Text columns whose values are numbers written with the other decimal separator."""
+    other = "," if opts.decimal == "." else "."
+    suspects = []
+    for col in df.columns:
+        v = _text_values(df[col])
+        if v is None:
+            continue
+        if (
+            v.map(lambda x: sniff.is_number(x, other)).all()
+            and v.str.contains(re.escape(other)).any()
+        ):
+            suspects.append(col)
+    if suspects:
+        shown = ", ".join(repr(c) for c in suspects[:3])
+        more = f" and {len(suspects) - 3} more" if len(suspects) > 3 else ""
+        meta.warnings.append(
+            f"{len(suspects)} column(s) look like numbers but were read as text ({shown}{more}). "
+            f"The decimal separator is {opts.decimal!r}; try {other!r}."
+        )
 
 
 def _clean_names(names: list[str], n: int) -> list[str]:
