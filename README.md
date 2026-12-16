@@ -1,6 +1,6 @@
 # PlotLab
 
-A small desktop tool for plotting data files. **Status: Phase 2 (basic GUI).**
+A small desktop tool for plotting data files. **Status: Phase 2b (basic GUI with error bars, heatmap, contour).**
 
 ## Run the app
 
@@ -12,8 +12,15 @@ plotlab data/sps_log.csv   # open a file at start
 ```
 
 Open a file with **Open…** or by dropping it on the window. Pick the plot type,
-X, one or more Y columns (tick them) and optionally a "color by" column; the
-plot redraws at once. Axis options: title, labels (blank = column name with
+X, one or more Y columns (tick them) and optionally a "color by" column and
+X / Y error columns; the plot redraws at once. Plot types: line, scatter,
+line+markers, histogram, bar, heatmap and contour. Heatmap and contour use X,
+the first ticked Y and a Z column; points on a regular grid are drawn as a grid,
+scattered points are triangulated (the status bar says which). Controls that the
+current plot type does not use are greyed out.
+
+The default X/Y skips row counters (`Nr.`), time stamps and derived time
+columns; a date/datetime column, if there is one, is X. Axis options: title, labels (blank = column name with
 unit), log scales, limits (blank = auto), grid, legend. The matplotlib toolbar
 above the plot zooms, pans and saves the figure. The first 100 rows are shown
 under the plot.
@@ -21,7 +28,10 @@ under the plot.
 **Import settings…** (text files only) shows what was detected and every
 import option, with a live table preview and the raw lines of the file.
 Presets save the options under a name and a file pattern (`*.xy`); a matching
-preset is applied automatically the next time such a file is opened. Presets
+preset is applied automatically the next time such a file is opened. A preset
+can also hide columns ("Columns to show" tab). Tick **Remember for this
+pattern** to keep the import settings, hidden columns and the last column
+mapping (X, Y, color by, Z, errors) for files matching the pattern. Presets
 are stored in `~/Library/Preferences/PlotLab/PlotLab/import_presets.json` on macOS and
 `~/.config/PlotLab/PlotLab/import_presets.json` on Linux.
 

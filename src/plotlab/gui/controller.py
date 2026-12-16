@@ -26,9 +26,12 @@ from plotlab.loaders import (
 )
 from plotlab.loaders import is_text_format as _is_text_format
 from plotlab.plotting import (
+    DOWNSAMPLED_TYPES,
+    ERRORBAR_TYPES,
     MAPPING_FIELDS,
     MAX_DISPLAY_POINTS,
     PLOT_TYPES,
+    XYZ_TYPES,
     PlotSpec,
     RenderResult,
     render,
@@ -255,17 +258,40 @@ class PlotController:
     def _mapping_only(self, spec: PlotSpec) -> PlotSpec:
         """Default X / Y for the current columns, keeping every other setting of ``spec``."""
         d = self.default_spec(spec)
-        return spec.with_changes(x=d.x, ys=d.ys, color_by=None)
+        return spec.with_changes(x=d.x, ys=d.ys, color_by=None, z=d.z, xerr=None, yerr=None)
 
     def default_spec(self, keep: PlotSpec | None = None) -> PlotSpec:
         """Default X / Y (see :func:`default_mapping`); other settings come from ``keep``."""
         base = (keep or PlotSpec()).with_changes(
-            x=None, ys=(), color_by=None, xlabel="", ylabel="", xlim=(None, None), ylim=(None, None)
+            x=None,
+            ys=(),
+            color_by=None,
+            z=None,
+            xerr=None,
+            yerr=None,
+            xlabel="",
+            ylabel="",
+            xlim=(None, None),
+            ylim=(None, None),
         )
         if self.loaded is None:
             return base
         x, ys = default_mapping(self.loaded, self.columns())
-        return base.with_changes(x=x, ys=ys)
+        return self._default_z(base.with_changes(x=x, ys=ys))
+
+    def _default_z(self, spec: PlotSpec) -> PlotSpec:
+        """Heatmap / contour without Z: take the first measured column not used as X or Y."""
+        if spec.plot_type not in XYZ_TYPES or spec.z or self.loaded is None:
+            return spec
+        used = {spec.x, *spec.ys[:1]}
+        numeric = [c for c in self.numeric_columns() if c not in used]
+        measured = [
+            c
+            for c in numeric
+            if not is_counter(self.loaded.data[c], c) and not is_time_column(self.loaded, c)
+        ]
+        pool = measured or numeric
+        return spec.with_changes(z=pool[0]) if pool else spec
 
     def update_spec(self, **changes) -> PlotSpec:
         if "plot_type" in changes and changes["plot_type"] not in PLOT_TYPES:
@@ -273,6 +299,8 @@ class PlotController:
         if "ys" in changes:
             changes["ys"] = tuple(changes["ys"])
         self.spec = self._keep_valid(self.spec.with_changes(**changes))
+        if "plot_type" in changes:
+            self.spec = self._default_z(self.spec)
         if any(k in MAPPING_FIELDS for k in changes):
             self._store_mapping()
         return self.spec
@@ -283,13 +311,27 @@ class PlotController:
             x=spec.x if spec.x in cols else None,
             ys=tuple(c for c in spec.ys if c in cols),
             color_by=spec.color_by if spec.color_by in cols else None,
+            z=spec.z if spec.z in cols else None,
+            xerr=spec.xerr if spec.xerr in cols else None,
+            yerr=spec.yerr if spec.yerr in cols else None,
         )
 
     def render(self, fig: Figure) -> RenderResult:
         if self.loaded is None:
             fig.clear()
             return RenderResult()
-        return render(fig, self.loaded.data, self.spec, self.label, self.max_points)
+        return render(fig, self.loaded.data, self.effective_spec(), self.label, self.max_points)
+
+    def effective_spec(self) -> PlotSpec:
+        """The spec without settings the plot type does not use (their controls are
+        disabled in the window). They stay in ``self.spec`` for switching back."""
+        s, kind = self.spec, self.spec.plot_type
+        return s.with_changes(
+            color_by=s.color_by if kind in DOWNSAMPLED_TYPES else None,
+            z=s.z if kind in XYZ_TYPES else None,
+            xerr=s.xerr if kind in ERRORBAR_TYPES and kind != "bar" else None,
+            yerr=s.yerr if kind in ERRORBAR_TYPES else None,
+        )
 
     # ------------------------------------------------------------ status
 

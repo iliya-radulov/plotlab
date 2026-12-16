@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSpinBox,
     QSplitter,
     QTableView,
     QVBoxLayout,
@@ -39,7 +40,7 @@ from plotlab.gui.controller import PREVIEW_ROWS, PlotController
 from plotlab.gui.import_dialog import ImportDialog, header_labels
 from plotlab.gui.table_model import DataFrameModel
 from plotlab.loaders import LoadError, PresetStore
-from plotlab.plotting import PLOT_TYPES
+from plotlab.plotting import DOWNSAMPLED_TYPES, ERRORBAR_TYPES, PLOT_TYPES, XYZ_TYPES
 
 ROW_NUMBER = "(row number)"
 NONE = "(none)"
@@ -92,13 +93,22 @@ class MainWindow(QMainWindow):
         self.y_list = QListWidget()
         self.y_list.setMinimumHeight(160)
         self.color_combo = QComboBox()
+        self.z_combo = QComboBox()
+        self.levels = QSpinBox(minimum=2, maximum=200, value=10)
+        self.xerr_combo = QComboBox()
+        self.yerr_combo = QComboBox()
+        self.y_hint = QLabel("Y (tick one or more)")
         map_box = QGroupBox("Columns")
         ml = QFormLayout(map_box)
         ml.addRow("Plot type", self.plot_type)
         ml.addRow("X", self.x_combo)
-        ml.addRow(QLabel("Y (tick one or more)"))
+        ml.addRow(self.y_hint)
         ml.addRow(self.y_list)
         ml.addRow("Color by", self.color_combo)
+        ml.addRow("Z", self.z_combo)
+        ml.addRow("Contour levels", self.levels)
+        ml.addRow("X error", self.xerr_combo)
+        ml.addRow("Y error", self.yerr_combo)
 
         # axes
         self.title_edit = QLineEdit()
@@ -165,7 +175,9 @@ class MainWindow(QMainWindow):
         self.show_empty.toggled.connect(self._on_show_empty)
         self.plot_type.currentTextChanged.connect(self._on_mapping)
         self.x_combo.currentIndexChanged.connect(self._on_mapping)
-        self.color_combo.currentIndexChanged.connect(self._on_mapping)
+        for w in (self.color_combo, self.z_combo, self.xerr_combo, self.yerr_combo):
+            w.currentIndexChanged.connect(self._on_mapping)
+        self.levels.valueChanged.connect(self._on_mapping)
         self.y_list.itemChanged.connect(self._on_mapping)
         for w in (self.title_edit, self.xlabel_edit, self.ylabel_edit):
             w.textChanged.connect(self._on_axes)
@@ -290,11 +302,19 @@ class MainWindow(QMainWindow):
                 item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
                 self.y_list.addItem(item)
 
-            self.color_combo.clear()
-            self.color_combo.addItem(NONE, None)
-            for c in ctl.numeric_columns():
-                self.color_combo.addItem(ctl.label(c), c)
-            self.color_combo.setCurrentIndex(max(0, self.color_combo.findData(spec.color_by)))
+            for combo, value in (
+                (self.color_combo, spec.color_by),
+                (self.z_combo, spec.z),
+                (self.xerr_combo, spec.xerr),
+                (self.yerr_combo, spec.yerr),
+            ):
+                combo.clear()
+                combo.addItem(NONE, None)
+                for c in ctl.numeric_columns():
+                    combo.addItem(ctl.label(c), c)
+                combo.setCurrentIndex(max(0, combo.findData(value)))
+            self.levels.setValue(spec.levels)
+            self._update_enabled()
 
             self.title_edit.setText(spec.title)
             self.xlabel_edit.setText(spec.xlabel)
@@ -335,13 +355,39 @@ class MainWindow(QMainWindow):
     def _on_mapping(self, *_args) -> None:
         if self._updating:
             return
-        self.ctl.update_spec(
+        spec = self.ctl.update_spec(
             plot_type=self.plot_type.currentText(),
             x=self.x_combo.currentData(),
             ys=self.checked_ys(),
             color_by=self.color_combo.currentData(),
+            z=self.z_combo.currentData(),
+            xerr=self.xerr_combo.currentData(),
+            yerr=self.yerr_combo.currentData(),
+            levels=self.levels.value(),
         )
+        if self.z_combo.currentData() != spec.z:  # the controller picked a Z column
+            self._updating = True
+            self.z_combo.setCurrentIndex(max(0, self.z_combo.findData(spec.z)))
+            self._updating = False
+        self._update_enabled()
         self.schedule_replot()
+
+    def _update_enabled(self) -> None:
+        """Only the controls that the current plot type uses are enabled."""
+        kind = self.plot_type.currentText()
+        xyz = kind in XYZ_TYPES
+        self.color_combo.setEnabled(kind in DOWNSAMPLED_TYPES)
+        self.z_combo.setEnabled(xyz)
+        self.levels.setEnabled(kind == "contour")
+        self.xerr_combo.setEnabled(kind in ERRORBAR_TYPES and kind != "bar")
+        self.yerr_combo.setEnabled(kind in ERRORBAR_TYPES)
+        self.x_combo.setEnabled(kind != "histogram")
+        if xyz:
+            self.y_hint.setText("Y (the first ticked column)")
+        elif kind == "histogram":
+            self.y_hint.setText("Column (the first ticked one)")
+        else:
+            self.y_hint.setText("Y (tick one or more)")
 
     def _on_axes(self, *_args) -> None:
         if self._updating:

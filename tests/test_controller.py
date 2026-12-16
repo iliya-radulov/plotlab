@@ -305,3 +305,50 @@ def test_old_preset_files_still_load(tmp_path):
     )
     pr = PresetStore(p).get("a")
     assert pr.options == opts and pr.hidden_columns == () and not pr.remember
+
+
+# ---------------------------------------------------------------- Phase 2b
+
+
+def test_heatmap_picks_a_z_column(ctl, tmp_path):
+    x, y = np.meshgrid(np.arange(5.0), np.arange(4.0))
+    p = tmp_path / "map.csv"
+    pd.DataFrame({"X (mm)": x.ravel(), "Y (mm)": y.ravel(), "I (a.u.)": (x * y).ravel()}).to_csv(
+        p, index=False
+    )
+    ctl.open(p)
+    assert ctl.spec.x == "X (mm)" and ctl.spec.ys == ("Y (mm)",)
+    ctl.update_spec(plot_type="heatmap")
+    assert ctl.spec.z == "I (a.u.)"
+    fig = Figure()
+    r = ctl.render(fig)
+    assert fig.axes[1].get_ylabel() == "I (a.u.)" and r.warnings == []
+    ctl.update_spec(plot_type="contour", levels=5)
+    ctl.render(fig)
+
+
+def test_settings_of_other_plot_types_are_kept_but_not_used(ctl, fx):
+    ctl.open(fx("ppms_loop.dat"))
+    ctl.update_spec(
+        x="Magnetic Field (Oe)",
+        ys=["Moment (emu)"],
+        color_by="Temperature (K)",
+        yerr="M. Std. Err. (emu)",
+    )
+    ctl.update_spec(plot_type="histogram")
+    e = ctl.effective_spec()
+    assert e.color_by is None and e.yerr is None
+    assert ctl.render(Figure()).warnings == []
+    ctl.update_spec(plot_type="scatter")
+    assert ctl.effective_spec().color_by == "Temperature (K)"
+    assert ctl.effective_spec().yerr == "M. Std. Err. (emu)"
+
+
+def test_remembered_mapping_includes_z_and_errors(tmp_path, fx):
+    ctl = PlotController(PresetStore(tmp_path / "p.json"))
+    ctl.open(fx("ppms_loop.dat"))
+    ctl.remember("*.dat")
+    ctl.update_spec(x="Magnetic Field (Oe)", ys=["Moment (emu)"], yerr="M. Std. Err. (emu)")
+    again = PlotController(PresetStore(tmp_path / "p.json"))
+    again.open(fx("ppms_loop.dat"))
+    assert again.spec.yerr == "M. Std. Err. (emu)"

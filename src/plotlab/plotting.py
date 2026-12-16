@@ -28,7 +28,7 @@ from matplotlib.ticker import ScalarFormatter
 MAX_DISPLAY_POINTS = 200_000
 
 # PlotSpec fields that say which column goes where (remembered per file pattern).
-MAPPING_FIELDS = ("x", "ys", "color_by")
+MAPPING_FIELDS = ("x", "ys", "color_by", "z", "xerr", "yerr")
 
 
 @dataclass(frozen=True)
@@ -39,6 +39,10 @@ class PlotSpec:
     x: str | None = None
     ys: tuple[str, ...] = ()
     color_by: str | None = None
+    z: str | None = None  # heatmap / contour value column
+    xerr: str | None = None  # error bar columns (half-widths, same unit as X / Y)
+    yerr: str | None = None
+    levels: int = 10  # contour levels
     title: str = ""
     xlabel: str = ""  # "" -> column name with unit
     ylabel: str = ""  # "" -> the Y column (with unit) if there is one, else blank
@@ -75,8 +79,10 @@ class Curve:
     label: str
     x: np.ndarray | None
     y: np.ndarray
-    c: np.ndarray | None = None  # values of the color-by column
+    c: np.ndarray | None = None  # values of the color-by column (Z for heatmap/contour)
     c_label: str = ""  # its label (with unit), for the colorbar
+    xerr: np.ndarray | None = None
+    yerr: np.ndarray | None = None
 
 
 @dataclass
@@ -84,6 +90,7 @@ class RenderResult:
     n_points: int = 0  # points in the selected data
     n_shown: int = 0  # points actually drawn
     warnings: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)  # neutral facts, e.g. the grid type
 
     @property
     def downsampled(self) -> bool:
@@ -95,10 +102,14 @@ class RenderResult:
                 f"Showing {self.n_shown:,} of {self.n_points:,} points "
                 "(min/max envelope, display only; the data is not changed)."
             )
-        return f"{self.n_points:,} points."
+        return " ".join([f"{self.n_points:,} points.", *self.notes])
 
 
 # ---------------------------------------------------------------- plot types
+
+
+class Note(str):
+    """A message from a plot function that is information, not a warning."""
 
 
 def _colorable(spec: PlotSpec, curves: list[Curve]) -> bool:
@@ -108,7 +119,8 @@ def _colorable(spec: PlotSpec, curves: list[Curve]) -> bool:
 def plot_line(ax: Axes, curves: list[Curve], spec: PlotSpec) -> list[str]:
     if not _colorable(spec, curves):
         for c in curves:
-            ax.plot(c.x, c.y, label=c.label)
+            (ln,) = ax.plot(c.x, c.y, label=c.label)
+            _errorbars(ax, c, ln.get_color())
         return []
     norm = _color_norm(curves)
     lc = None
@@ -119,6 +131,7 @@ def plot_line(ax: Axes, curves: list[Curve], spec: PlotSpec) -> list[str]:
         lc = LineCollection(segs, cmap="viridis", norm=norm, label=c.label)
         lc.set_array(c.c[:-1])
         ax.add_collection(lc)
+        _errorbars(ax, c, "0.5")
     ax.autoscale_view()
     if curves and curves[0].x is not None and _is_datetime(curves[0].x):
         ax.xaxis_date()
@@ -145,12 +158,15 @@ def _scatter(ax: Axes, curves: list[Curve], spec: PlotSpec, line: bool) -> list[
             if not colored:
                 ln.set_marker("o")
                 ln.set_markersize(3)
+                _errorbars(ax, c, ln.get_color())
                 continue
             ln.set_color("0.6")
         if colored:
             sc = ax.scatter(c.x, c.y, c=c.c, s=9, cmap="viridis", norm=norm, label=c.label)
+            _errorbars(ax, c, "0.5")
         else:
-            ax.scatter(c.x, c.y, s=9, label=c.label)
+            pc = ax.scatter(c.x, c.y, s=9, label=c.label)
+            _errorbars(ax, c, pc.get_facecolor()[0])
     if sc is not None:
         _colorbar(ax, sc, curves)
     return []
@@ -182,6 +198,8 @@ def plot_histogram(ax: Axes, curves: list[Curve], spec: PlotSpec) -> list[str]:
         warnings.append(f"Histogram shows one column: {c.label}. The other Y columns are ignored.")
     if spec.color_by:
         warnings.append("Color by is not used for histograms.")
+    if spec.xerr or spec.yerr:
+        warnings.append("Error bars are not used for histograms.")
     return warnings
 
 
@@ -203,14 +221,141 @@ def plot_bar(ax: Axes, curves: list[Curve], spec: PlotSpec) -> list[str]:
             ax.xaxis_date()
     width = 0.8 * step / n
     for i, c in enumerate(curves):
-        ax.bar(base + (i - (n - 1) / 2) * width, c.y, width=width, label=c.label)
+        ax.bar(
+            base + (i - (n - 1) / 2) * width,
+            c.y,
+            width=width,
+            yerr=c.yerr,
+            capsize=2 if c.yerr is not None else 0,
+            label=c.label,
+        )
     if len(base) > 2000:
         warnings.append(f"{len(base):,} bars: a bar chart of this size is slow and hard to read.")
     if spec.color_by:
         warnings.append("Color by is not used for bar charts.")
+    if spec.xerr:
+        warnings.append("X error bars are not used for bar charts.")
     return warnings
 
 
+def _errorbars(ax: Axes, c: Curve, color) -> None:
+    if c.xerr is None and c.yerr is None:
+        return
+    ax.errorbar(
+        c.x,
+        c.y,
+        xerr=c.xerr,
+        yerr=c.yerr,
+        fmt="none",
+        ecolor=color,
+        elinewidth=0.8,
+        capsize=2,
+    )
+
+
+# ---------------------------------------------------------------- X, Y, Z plots
+
+# Up to this many (x, y) points, scattered data is triangulated without a warning.
+MAX_TRIANGULATED = 200_000
+
+
+@dataclass
+class Grid:
+    """Z on a regular grid (``z[i, j]`` at ``y[i]``, ``x[j]``), or None if scattered."""
+
+    x: np.ndarray
+    y: np.ndarray
+    z: np.ndarray  # 2-D, NaN where there is no value
+    duplicates: bool = False  # some (x, y) pairs had several values (averaged)
+
+
+def regular_grid(x: np.ndarray, y: np.ndarray, z: np.ndarray) -> Grid | None:
+    """Arrange the points on a grid if they lie on one, else None.
+
+    The points form a regular grid if their distinct X and Y values (after
+    rounding away float noise) span a rectangle that is at least half filled.
+    Measured maps usually fill all of it; a scattered set fills almost none.
+    """
+    xr, yr = _snap(x), _snap(y)
+    ux, xi = np.unique(xr, return_inverse=True)
+    uy, yi = np.unique(yr, return_inverse=True)
+    if len(ux) < 2 or len(uy) < 2:
+        return None
+    cells = len(ux) * len(uy)
+    flat = yi * len(ux) + xi
+    filled = np.unique(flat)
+    if len(filled) < 0.5 * cells or cells > 25_000_000:
+        return None
+    sums = np.bincount(flat, weights=z, minlength=cells)
+    counts = np.bincount(flat, minlength=cells)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        grid = np.where(counts > 0, sums / np.maximum(counts, 1), np.nan)
+    return Grid(ux, uy, grid.reshape(len(uy), len(ux)), duplicates=bool((counts > 1).any()))
+
+
+def _snap(a: np.ndarray) -> np.ndarray:
+    scale = np.nanmax(np.abs(a)) if len(a) else 0.0
+    if not np.isfinite(scale) or scale == 0:
+        return a
+    return np.round(a / scale, 9) * scale
+
+
+def plot_heatmap(ax: Axes, curves: list[Curve], spec: PlotSpec) -> list[str]:
+    return _xyz(ax, curves, spec, contour=False)
+
+
+def plot_contour(ax: Axes, curves: list[Curve], spec: PlotSpec) -> list[str]:
+    return _xyz(ax, curves, spec, contour=True)
+
+
+def _xyz(ax: Axes, curves: list[Curve], spec: PlotSpec, contour: bool) -> list[str]:
+    from matplotlib.tri import Triangulation
+
+    warnings: list[str] = []
+    c = curves[0]
+    x, y, z = _as_float(c.x), c.y, c.c
+    levels = max(2, int(spec.levels))
+    grid = regular_grid(x, y, z)
+    if grid is not None:
+        zm = np.ma.masked_invalid(grid.z)
+        if contour:
+            m = ax.contourf(grid.x, grid.y, zm, levels=levels, cmap="viridis")
+            ax.contour(grid.x, grid.y, zm, levels=m.levels, colors="k", linewidths=0.5)
+        else:
+            m = ax.pcolormesh(grid.x, grid.y, zm, shading="nearest", cmap="viridis")
+        note = f"Regular grid {len(grid.x)} × {len(grid.y)}"
+        missing = int(np.isnan(grid.z).sum())
+        if missing:
+            note += f", {missing} empty cell(s)"
+        if grid.duplicates:
+            note += ", repeated points averaged"
+        warnings_note = note + "."
+    else:
+        if len(x) > MAX_TRIANGULATED:
+            warnings.append(f"{len(x):,} scattered points: triangulating them is slow.")
+        try:
+            tri = Triangulation(x, y)
+            if contour:
+                m = ax.tricontourf(tri, z, levels=levels, cmap="viridis")
+                ax.tricontour(tri, z, levels=m.levels, colors="k", linewidths=0.5)
+            else:
+                m = ax.tripcolor(tri, z, shading="gouraud", cmap="viridis")
+        except (ValueError, RuntimeError) as e:
+            warnings.append(f"Could not triangulate the points (are they all on a line?): {e}")
+            return warnings
+        warnings_note = f"Scattered points ({len(x):,}), triangulated."
+    if c.x is not None and _is_datetime(c.x):
+        ax.xaxis_date()
+    _colorbar(ax, m, curves)
+    if spec.color_by:
+        warnings.append(f"Color by is not used for {spec.plot_type}; Z gives the colors.")
+    if spec.xerr or spec.yerr:
+        warnings.append(f"Error bars are not used for {spec.plot_type}.")
+    warnings.append(Note(warnings_note))
+    return warnings
+
+
+# A plot function returns messages: warnings, or Note(...) for neutral information.
 PlotFunc = Callable[[Axes, list[Curve], PlotSpec], list[str]]
 
 # name shown in the GUI -> function. Order = order in the plot-type list.
@@ -220,12 +365,18 @@ PLOT_TYPES: dict[str, PlotFunc] = {
     "line+markers": plot_line_markers,
     "histogram": plot_histogram,
     "bar": plot_bar,
+    "heatmap": plot_heatmap,
+    "contour": plot_contour,
 }
 
 # Types that are thinned when they have too many points.
 DOWNSAMPLED_TYPES = {"line", "scatter", "line+markers"}
 # Types that do not use the X column.
 NO_X_TYPES = {"histogram"}
+# Types that take X, the first Y and a Z column.
+XYZ_TYPES = {"heatmap", "contour"}
+# Types that draw error bars (bar: Y only).
+ERRORBAR_TYPES = {"line", "scatter", "line+markers", "bar"}
 
 
 # ---------------------------------------------------------------- render
@@ -245,13 +396,19 @@ def render(
 
     if spec.plot_type not in PLOT_TYPES:
         raise ValueError(f"Unknown plot type {spec.plot_type!r}.")
-    missing = [c for c in (spec.x, spec.color_by, *spec.ys) if c and c not in df.columns]
+    used = (spec.x, spec.color_by, spec.z, spec.xerr, spec.yerr, *spec.ys)
+    missing = [c for c in used if c and c not in df.columns]
     if missing:
         raise ValueError(f"Column(s) not in the data: {', '.join(missing)}.")
     if not spec.ys:
         ax.text(0.5, 0.5, "Choose at least one Y column", ha="center", va="center")
         ax.set_axis_off()
         result.warnings.append("No Y column selected.")
+        return result
+    if spec.plot_type in XYZ_TYPES and not spec.z:
+        ax.text(0.5, 0.5, "Choose a Z column", ha="center", va="center")
+        ax.set_axis_off()
+        result.warnings.append(f"{spec.plot_type.capitalize()} needs a Z column.")
         return result
 
     uses_x = spec.plot_type not in NO_X_TYPES and spec.x is not None
@@ -270,7 +427,8 @@ def render(
     if spec.plot_type == "histogram":
         result.n_points = result.n_shown = len(curves[0].y)
 
-    result.warnings += PLOT_TYPES[spec.plot_type](ax, curves, spec)
+    for msg in PLOT_TYPES[spec.plot_type](ax, curves, spec):
+        (result.notes if isinstance(msg, Note) else result.warnings).append(str(msg))
     _apply_axes(ax, spec, df, label, curves, uses_x, result)
     return result
 
@@ -286,15 +444,35 @@ def _make_curves(
     else:
         x_all = np.arange(1, len(df) + 1, dtype=float)  # no X column: row number
     c_all = None
-    if spec.color_by:
-        c_all = _values(df[spec.color_by])
+    c_col = spec.z if spec.plot_type in XYZ_TYPES else spec.color_by
+    if c_col:
+        c_all = _values(df[c_col])
         if not (_is_numeric(c_all) or _is_datetime(c_all)):
-            warnings.append(f"Color by {spec.color_by!r} is not numeric; it is not used.")
+            warnings.append(f"{c_col!r} is not numeric; it is not used for colors.")
             c_all = None
         else:
             c_all = _as_float(c_all)
+    if spec.plot_type in XYZ_TYPES and c_all is None:
+        return [], warnings + ["Z must be a numeric column."]
+    errs = {}
+    for name, col in (("xerr", spec.xerr), ("yerr", spec.yerr)):
+        if not col or spec.plot_type not in ERRORBAR_TYPES:
+            continue
+        e = _values(df[col])
+        if not _is_numeric(e):
+            warnings.append(f"Error column {col!r} is not numeric; no error bars.")
+            continue
+        if name == "xerr" and x_all is not None and _is_datetime(x_all):
+            warnings.append("X error bars are not drawn on a date axis.")
+            continue
+        e = e.astype(float)
+        if (e < 0).any():
+            warnings.append(f"Error column {col!r} has negative values; their size is used.")
+            e = np.abs(e)
+        errs[name] = e
     curves = []
-    for col in spec.ys:
+    ys = spec.ys[:1] if spec.plot_type in XYZ_TYPES else spec.ys
+    for col in ys:
         y = _values(df[col])
         if not _is_numeric(y):
             warnings.append(f"{col!r} is not numeric and was skipped.")
@@ -310,8 +488,14 @@ def _make_curves(
         if not keep.any():
             warnings.append(f"{col!r} has no values to plot.")
             continue
-        c_label = label(spec.color_by) if c is not None and spec.color_by else ""
-        curves.append(Curve(label(col), x, y[keep], c, c_label))
+        c_label = label(c_col) if c is not None and c_col else ""
+        xerr = errs["xerr"][keep] if "xerr" in errs else None
+        yerr = errs["yerr"][keep] if "yerr" in errs else None
+        curves.append(Curve(label(col), x, y[keep], c, c_label, xerr, yerr))
+    if spec.plot_type in XYZ_TYPES and len(spec.ys) > 1:
+        warnings.append(
+            f"{spec.plot_type.capitalize()} uses the first Y column only: {label(spec.ys[0])}."
+        )
     return curves, warnings
 
 
@@ -330,7 +514,7 @@ def _apply_axes(
         auto_x = label(spec.x) if uses_x and spec.x else "Row"
         if uses_x and spec.x and _tz_name(df[spec.x]):
             auto_x += f" [{_tz_name(df[spec.x])}]"
-        auto_y = curves[0].label if len(curves) == 1 else ""
+        auto_y = curves[0].label if len(curves) == 1 or spec.plot_type in XYZ_TYPES else ""
     ax.set_xlabel(spec.xlabel or auto_x)
     ax.set_ylabel(spec.ylabel or auto_y)
     if spec.title:
@@ -408,6 +592,8 @@ def _downsample_curve(c: Curve, n_out: int) -> Curve:
         c.y[idx],
         c.c[idx] if c.c is not None else None,
         c.c_label,
+        c.xerr[idx] if c.xerr is not None else None,
+        c.yerr[idx] if c.yerr is not None else None,
     )
 
 

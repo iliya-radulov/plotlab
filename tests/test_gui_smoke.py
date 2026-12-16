@@ -46,11 +46,16 @@ def test_open_plot_and_switch_types(win, fx):
     win.x_combo.setCurrentIndex(win.x_combo.findData("Process time (s)"))
     _check(win, "AV Force", "SV Temperature")
     assert set(win.checked_ys()) == {"AV Force", "SV Temperature"}
-    for kind in ("line", "scatter", "line+markers", "histogram", "bar"):
+    win.yerr_combo.setCurrentIndex(win.yerr_combo.findData("AV Force"))
+    for kind in ("line", "scatter", "line+markers", "histogram", "bar", "heatmap", "contour"):
         win.plot_type.setCurrentText(kind)
         win.replot()
         assert win.ctl.spec.plot_type == kind
         assert win.last_result is not None, kind
+        assert win.z_combo.isEnabled() == (kind in ("heatmap", "contour"))
+        assert win.yerr_combo.isEnabled() == (kind not in ("histogram", "heatmap", "contour"))
+        if kind in ("heatmap", "contour"):
+            assert win.z_combo.currentData() == win.ctl.spec.z is not None
     assert win.model.rowCount() == 50  # preview table
     assert win.errors == []
 

@@ -11,7 +11,13 @@ from matplotlib.collections import LineCollection, PathCollection  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
 
 from plotlab.loaders import load_file  # noqa: E402
-from plotlab.plotting import PLOT_TYPES, PlotSpec, minmax_indices, render  # noqa: E402
+from plotlab.plotting import (  # noqa: E402
+    PLOT_TYPES,
+    PlotSpec,
+    minmax_indices,
+    regular_grid,
+    render,
+)
 
 
 @pytest.fixture
@@ -214,3 +220,145 @@ def test_small_data_not_downsampled(three_cols):
 def test_spec_dict_roundtrip():
     s = PlotSpec("scatter", "t", ("a", "b"), color_by="c", xlim=(0, None), ylog=True)
     assert PlotSpec.from_dict(s.to_dict()) == s
+
+
+# ---------------------------------------------------------------- Phase 2b: error bars
+
+
+def _errorbar_lines(ax):
+    from matplotlib.collections import LineCollection as LC
+
+    return [c for c in ax.collections if isinstance(c, LC)]
+
+
+@pytest.fixture
+def with_errors(three_cols):
+    return three_cols.assign(ea=0.1, et=0.05)
+
+
+@pytest.mark.parametrize("kind", ["line", "scatter", "line+markers"])
+def test_y_and_x_error_bars(with_errors, kind):
+    fig = Figure()
+    r = render(fig, with_errors, PlotSpec(kind, "t", ("a",), xerr="et", yerr="ea"))
+    segs = _errorbar_lines(fig.axes[0])
+    assert len(segs) == 2  # one collection for X bars, one for Y bars
+    ybars = [s for s in segs if np.allclose(np.diff(s.get_segments()[0][:, 0]), 0)][0]
+    first = ybars.get_segments()[0]
+    assert first[1, 1] - first[0, 1] == pytest.approx(0.2)  # +/- 0.1
+    assert r.warnings == []
+
+
+def test_error_bars_on_bar_chart(with_errors):
+    fig = Figure()
+    render(fig, with_errors.head(4), PlotSpec("bar", "t", ("b",), yerr="ea"))
+    assert len(fig.axes[0].patches) == 4
+    assert _errorbar_lines(fig.axes[0])
+
+
+def test_error_bars_with_color_by(with_errors):
+    fig = Figure()
+    render(fig, with_errors, PlotSpec("scatter", "t", ("a",), color_by="b", yerr="ea"))
+    assert len(fig.axes) == 2 and _errorbar_lines(fig.axes[0])
+
+
+def test_negative_errors_use_their_size(with_errors):
+    df = with_errors.assign(ea=-0.1)
+    r = render(Figure(), df, PlotSpec("scatter", "t", ("a",), yerr="ea"))
+    assert any("negative values" in w for w in r.warnings)
+
+
+def test_error_bars_survive_downsampling():
+    n = 300_000
+    df = pd.DataFrame({"x": np.arange(n, dtype=float), "y": np.sin(np.arange(n)), "e": 0.1})
+    r = render(Figure(), df, PlotSpec("line", "x", ("y",), yerr="e"), max_points=10_000)
+    assert r.downsampled
+
+
+def test_ppms_moment_with_std_err(fx):
+    d = load_file(fx("ppms_loop.dat"))
+    fig = Figure()
+    spec = PlotSpec("scatter", "Magnetic Field (Oe)", ("Moment (emu)",), yerr="M. Std. Err. (emu)")
+    r = render(fig, d.data, spec, d.axis_label)
+    assert _errorbar_lines(fig.axes[0]) and r.warnings == []
+
+
+# ---------------------------------------------------------------- Phase 2b: heatmap, contour
+
+
+def _regular():
+    x, y = np.meshgrid(np.linspace(0, 1, 30), np.linspace(-1, 1, 20))
+    z = np.sin(3 * x) * y
+    return pd.DataFrame({"x": x.ravel(), "y": y.ravel(), "z": z.ravel()})
+
+
+def _scattered(n=400):
+    rng = np.random.default_rng(1)
+    x, y = rng.uniform(0, 1, n), rng.uniform(-1, 1, n)
+    return pd.DataFrame({"x": x, "y": y, "z": np.sin(3 * x) * y})
+
+
+def test_regular_grid_detection():
+    df = _regular().sample(frac=1, random_state=0)  # order does not matter
+    g = regular_grid(df["x"].to_numpy(), df["y"].to_numpy(), df["z"].to_numpy())
+    assert g is not None and g.z.shape == (20, 30) and not np.isnan(g.z).any()
+    s = _scattered()
+    assert regular_grid(s["x"].to_numpy(), s["y"].to_numpy(), s["z"].to_numpy()) is None
+
+
+def test_regular_grid_with_float_noise_and_missing_cells():
+    df = _regular()
+    df["x"] = df["x"] + 1e-13 * np.random.default_rng(0).normal(size=len(df))
+    df = df.drop(index=[3, 50, 51])
+    g = regular_grid(df["x"].to_numpy(), df["y"].to_numpy(), df["z"].to_numpy())
+    assert g.z.shape == (20, 30) and np.isnan(g.z).sum() == 3
+
+
+def test_heatmap_regular_grid():
+    from matplotlib.collections import QuadMesh
+
+    fig = Figure()
+    r = render(fig, _regular(), PlotSpec("heatmap", "x", ("y",), z="z"))
+    ax = fig.axes[0]
+    assert any(isinstance(c, QuadMesh) for c in ax.collections)
+    assert fig.axes[1].get_ylabel() == "z"  # colorbar
+    assert any("Regular grid 30 × 20" in n for n in r.notes)
+    assert (ax.get_xlabel(), ax.get_ylabel()) == ("x", "y")
+    fig.canvas.draw()
+
+
+def test_heatmap_scattered_points():
+    from matplotlib.collections import TriMesh
+
+    fig = Figure()
+    r = render(fig, _scattered(), PlotSpec("heatmap", "x", ("y",), z="z"))
+    assert any(isinstance(c, TriMesh) for c in fig.axes[0].collections)
+    assert any("Scattered points (400), triangulated" in n for n in r.notes)
+    fig.canvas.draw()
+
+
+@pytest.mark.parametrize("make", [_regular, _scattered])
+def test_contour(make):
+    fig = Figure()
+    r = render(fig, make(), PlotSpec("contour", "x", ("y",), z="z", levels=7))
+    ax = fig.axes[0]
+    filled = [c for c in ax.collections if getattr(c, "filled", False)]
+    assert filled and len(filled[0].levels) <= 9
+    assert r.warnings == []
+    fig.canvas.draw()
+
+
+def test_heatmap_needs_z(three_cols):
+    r = render(Figure(), three_cols, PlotSpec("heatmap", "t", ("a",)))
+    assert "Heatmap needs a Z column." in r.warnings
+
+
+def test_heatmap_points_on_a_line_give_message_not_crash():
+    df = pd.DataFrame({"x": np.arange(10.0), "y": np.arange(10.0), "z": np.arange(10.0)})
+    r = render(Figure(), df, PlotSpec("heatmap", "x", ("y",), z="z"))
+    assert any("Could not triangulate" in w for w in r.warnings)
+
+
+def test_heatmap_uses_first_y_only():
+    df = _regular().assign(y2=1.0)
+    r = render(Figure(), df, PlotSpec("heatmap", "x", ("y", "y2"), z="z"))
+    assert any("first Y column only" in w for w in r.warnings)
