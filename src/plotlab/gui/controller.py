@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.figure import Figure
 
+from plotlab.formula import FormulaError
 from plotlab.loaders import (
     DetectionReport,
     ImportOptions,
@@ -64,6 +65,9 @@ class PlotController:
         self.hidden: tuple[str, ...] = ()  # columns the user chose to hide
         self.show_empty = False  # show hidden and empty columns
         self.spec = PlotSpec()
+        from plotlab.gui.formula_controller import FormulaController
+
+        self.formula = FormulaController(self)
 
     # ------------------------------------------------------------ files
 
@@ -91,6 +95,7 @@ class PlotController:
         self.detected, self.report = detected, report
         self.preset_name = preset.name if preset else None
         self.hidden = preset.hidden_columns if preset else ()
+        self.formula.forget_file()
         # a new file: new mapping and labels; plot type, grid and legend stay
         old = self.spec
         self.spec = self.default_spec(
@@ -117,6 +122,7 @@ class PlotController:
             raise LoadError("No file is open.")
         loaded = load_file(self.path, options)
         self.loaded, self.options = loaded, options
+        warnings = list(loaded.meta.warnings) + self.formula.reapply_columns()
         if hidden is not None:
             self.hidden = tuple(hidden)
         active = self.active_preset()
@@ -127,7 +133,7 @@ class PlotController:
         self.spec = self._keep_valid(self.spec)
         if not self.spec.ys:  # the columns were renamed: start from the default mapping
             self.spec = self._mapping_only(self.spec)
-        return OpenResult(self.path, self.preset_name, list(loaded.meta.warnings))
+        return OpenResult(self.path, self.preset_name, warnings)
 
     # ------------------------------------------------------------ presets
 
@@ -320,7 +326,25 @@ class PlotController:
         if self.loaded is None:
             fig.clear()
             return RenderResult()
-        return render(fig, self.loaded.data, self.effective_spec(), self.label, self.max_points)
+        overlays = []
+        formula_problem = None
+        try:
+            curve = self.formula.curve()
+        except FormulaError as e:
+            curve, formula_problem = None, str(e)
+        if curve is not None:
+            overlays.append(curve)
+        result = render(
+            fig,
+            self.loaded.data,
+            self.effective_spec(),
+            self.label,
+            self.max_points,
+            overlays=overlays,
+        )
+        if formula_problem:
+            result.warnings.append(f"Formula curve: {formula_problem}")
+        return result
 
     def effective_spec(self) -> PlotSpec:
         """The spec without settings the plot type does not use (their controls are

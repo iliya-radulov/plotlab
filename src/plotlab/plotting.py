@@ -13,7 +13,7 @@ changed.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from typing import Any
 
@@ -83,6 +83,18 @@ class Curve:
     c_label: str = ""  # its label (with unit), for the colorbar
     xerr: np.ndarray | None = None
     yerr: np.ndarray | None = None
+
+
+@dataclass
+class Overlay:
+    """An extra curve on top of the data (a formula or a fit), in data coordinates."""
+
+    x: np.ndarray
+    y: np.ndarray
+    label: str
+    linestyle: str = "--"
+    marker: str = ""
+    color: str | None = None
 
 
 @dataclass
@@ -450,6 +462,8 @@ DOWNSAMPLED_TYPES = {"line", "scatter", "line+markers"}
 NO_X_TYPES = {"histogram"}
 # Types that take X, the first Y and a Z column.
 XYZ_TYPES = {"heatmap", "contour"}
+# Types that can show formula / fit curves on top.
+OVERLAY_TYPES = {"line", "scatter", "line+markers", "bar"}
 # Types that draw error bars (bar: Y only).
 ERRORBAR_TYPES = {"line", "scatter", "line+markers", "bar"}
 
@@ -463,8 +477,12 @@ def render(
     spec: PlotSpec,
     label: Callable[[str], str] = str,
     max_points: int = MAX_DISPLAY_POINTS,
+    overlays: Sequence[Overlay] = (),
 ) -> RenderResult:
-    """Clear ``fig`` and draw ``spec``. ``label(col)`` gives axis labels with units."""
+    """Clear ``fig`` and draw ``spec``. ``label(col)`` gives axis labels with units.
+
+    ``overlays`` are extra curves (formulas, fits) drawn on top with the same X.
+    """
     fig.clear()
     ax = fig.add_subplot(111)
     result = RenderResult()
@@ -504,8 +522,38 @@ def render(
 
     for msg in PLOT_TYPES[spec.plot_type](ax, curves, spec):
         (result.notes if isinstance(msg, Note) else result.warnings).append(str(msg))
+    _draw_overlays(ax, spec, overlays, max_points, result)
     _apply_axes(ax, spec, df, label, curves, uses_x, result)
     return result
+
+
+def _draw_overlays(
+    ax: Axes, spec: PlotSpec, overlays: Sequence[Overlay], max_points: int, result: RenderResult
+) -> None:
+    if not overlays:
+        return
+    if spec.plot_type not in OVERLAY_TYPES:
+        result.warnings.append(
+            f"Formula and fit curves are not drawn on a {spec.plot_type} "
+            f"(only on {', '.join(sorted(OVERLAY_TYPES))})."
+        )
+        return
+    for ov in overlays:
+        x, y = np.asarray(ov.x), np.asarray(ov.y, dtype=float)
+        if len(y) > max_points:
+            idx = minmax_indices(np.nan_to_num(y), max_points)
+            x, y = x[idx], y[idx]
+        ax.plot(
+            x,
+            y,
+            linestyle=ov.linestyle,
+            marker=ov.marker,
+            color=ov.color,
+            linewidth=1.6,
+            markersize=3,
+            label=ov.label,
+            zorder=3,
+        )
 
 
 def _make_curves(

@@ -32,11 +32,13 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QSplitter,
     QTableView,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from plotlab.gui.controller import PREVIEW_ROWS, PlotController
+from plotlab.gui.formula_panel import FormulaPanel
 from plotlab.gui.import_dialog import ImportDialog, header_labels
 from plotlab.gui.table_model import DataFrameModel
 from plotlab.loaders import LoadError, PresetStore
@@ -140,10 +142,13 @@ class MainWindow(QMainWindow):
         for w in (file_box, map_box, axes_box, self.messages):
             ll.addWidget(w)
         ll.addStretch()
-        scroll = QScrollArea()
-        scroll.setWidget(left)
-        scroll.setWidgetResizable(True)
-        scroll.setMinimumWidth(330)
+        self.formula_panel = FormulaPanel(
+            self.ctl.formula, self.schedule_replot, self._on_formula_columns
+        )
+        self.tabs = QTabWidget()
+        self.tabs.addTab(_scrolled(left), "Plot")
+        self.tabs.addTab(_scrolled(self.formula_panel), "Formula")
+        self.tabs.setMinimumWidth(360)
 
         # plot + preview
         self.figure = Figure(layout="constrained")
@@ -163,10 +168,10 @@ class MainWindow(QMainWindow):
         right.setSizes([600, 220])
 
         main = QSplitter()
-        main.addWidget(scroll)
+        main.addWidget(self.tabs)
         main.addWidget(right)
         main.setStretchFactor(1, 1)
-        main.setSizes([360, 940])
+        main.setSizes([400, 900])
         self.setCentralWidget(main)
 
         # signals
@@ -245,6 +250,7 @@ class MainWindow(QMainWindow):
 
     def _after_load(self, warnings: list[str]) -> None:
         self._refresh_controls()
+        self.formula_panel.refresh()
         self._set_messages(warnings)
         self.replot()
 
@@ -370,6 +376,13 @@ class MainWindow(QMainWindow):
             self.z_combo.setCurrentIndex(max(0, self.z_combo.findData(spec.z)))
             self._updating = False
         self._update_enabled()
+        self.formula_panel.refresh()  # the aliases x and y follow the plotted columns
+        self.schedule_replot()
+
+    def _on_formula_columns(self) -> None:
+        """A formula column was added or removed: new column lists and preview."""
+        self._refresh_controls()
+        self.formula_panel.refresh()
         self.schedule_replot()
 
     def _update_enabled(self) -> None:
@@ -440,6 +453,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Plot error: {e}")
             return
         self.last_result = result
+        self.formula_panel.show_messages()
         self.canvas.draw_idle()
         self.toolbar.update()  # new home view for zoom/pan
         if self.ctl.loaded is not None:
@@ -468,6 +482,13 @@ def _parse_limit(text: str):
     except ValueError:
         return _BAD
     return v if math.isfinite(v) else _BAD
+
+
+def _scrolled(w: QWidget) -> QScrollArea:
+    scroll = QScrollArea()
+    scroll.setWidget(w)
+    scroll.setWidgetResizable(True)
+    return scroll
 
 
 def _pair(a: QWidget, b: QWidget) -> QWidget:

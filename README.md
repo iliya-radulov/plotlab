@@ -1,6 +1,6 @@
 # PlotLab
 
-A small desktop tool for plotting data files. **Status: Phase 2b (basic GUI with error bars, heatmap, contour).**
+A small desktop tool for plotting data files. **Status: Phase 3a (formulas).**
 
 ## Run the app
 
@@ -38,6 +38,53 @@ are stored in `~/Library/Preferences/PlotLab/PlotLab/import_presets.json` on mac
 With more than 200,000 points (line / scatter / line+markers), the plot shows a
 min/max envelope of the data and the status bar says so; the data itself is not
 changed.
+
+## Formulas (tab "Formula")
+
+Type a formula in LaTeX (default) or in plain text. The parsed formula is drawn
+next to the box (matplotlib mathtext, no TeX needed); errors are shown in red and
+never close the window. The text is never run as Python: LaTeX goes through
+SymPy's `parse_latex`, plain text through a strict whitelist (names, numbers,
+`+ - * / ^ ** ( ) ,`, one `=`, known functions) before SymPy's `parse_expr` with
+empty builtins.
+
+* **Variables.** Every numeric or date column gets a short name, shown in the
+  table "Name in formula / Column": the plotted X and Y are `x` and `y`, others
+  are an initial and a subscript (`Temperature (K)` -> `T_em`). Double-click a
+  name to change it (letters, digits, `_`; unique; not a function, `pi` or `e`).
+  Under the preview, "Columns:" lists which names of the formula are columns.
+  In LaTeX a name with a long subscript can be written `T_em` or `T_{em}`.
+* **Parameters.** Every other name (`A`, `\omega`, `T_c`, ...) is a parameter with a
+  value box, a slider and an editable min/max (default value 1, range -10..10).
+  Moving the slider redraws at once.
+* **Constants and functions.** `\pi`, `e`; `\sin \cos \tan \arcsin \arccos \arctan
+  \sinh \cosh \tanh \exp \ln \log` (natural log), `\log_{10}`, `\sqrt`, `\sqrt[3]`,
+  `|x|`, `\frac`, `^`, `\cdot`, `\times`. Plain text: `sin cos tan asin acos atan
+  sinh cosh tanh exp ln log log10 sqrt abs`.
+* **Date/time helpers** for date columns: `hour(t)` (0-23), `weekday(t)`
+  (0 = Monday), `dayofyear(t)` (1-366), `date(t)` (midnight). In LaTeX write
+  `\operatorname{hour}(t)` (or `\mathrm{hour}(t)`, `\text{hour}(t)`). Zoned
+  times are taken in UTC. A date column can only be used inside a helper.
+* **Output.** "Add as plot curve" overlays the formula (dashed) on line, scatter,
+  line+markers and bar plots, evaluated on every data row or on a dense grid of X
+  (then only `x` and parameters may be used). "Add as column" adds a column with
+  a name and optional unit; it is listed in `meta.derived_columns`, can be used
+  for X/Y/color/error, and is made again when the import settings change.
+* **Bad values.** Division by zero gives NaN and the count is shown; so do
+  undefined values (log of a negative number). Complex results are refused.
+
+LaTeX forms that do **not** work (each gives a clear message):
+
+| Input | Why / what to write instead |
+|---|---|
+| `1.5e3` | read as 1.5 * 3 * e; write `1.5 \times 10^{3}` (or use plain-text mode) |
+| `\sum`, `\int`, `\lim`, `\frac{d}{dx}`, `x!` | not supported (sums, integrals, derivatives, factorials) |
+| `\pm`, `\mathrm{d}`, other commands | not supported; only the commands listed above |
+| `\operatorname{foo}(x)` | only the date/time helpers can be written this way |
+| `\infty`, `\sqrt{-1}` | only finite real values (`i` is an ordinary name) |
+| `y = x = 2`, `x + y = 2`, `x < 2` | one `=` with a single name on the left, no comparisons |
+| `T_{a b}`, `T_{a+b}` | subscripts may only contain letters and digits |
+| `A(x+1)` | works, but means A times (x+1) (no user functions) |
 
 ## Setup
 
@@ -129,8 +176,11 @@ Named presets per file pattern (`*.xy`) are stored with
 ```
 src/plotlab/loaders/   data layer (Phase 1)
 src/plotlab/plotting.py  PlotSpec + one function per plot type (PLOT_TYPES), no Qt
+src/plotlab/formula.py   formula parsing, checks, aliases and evaluation, no Qt
 src/plotlab/gui/controller.py  all GUI logic (PlotController), no Qt, tested directly
-src/plotlab/gui/       Qt widgets: main_window.py, import_dialog.py, table_model.py
+src/plotlab/gui/formula_controller.py  formula tab logic (FormulaController), no Qt
+src/plotlab/gui/       Qt widgets: main_window.py, import_dialog.py, formula_panel.py,
+                       table_model.py
 tests/                 pytest; tests/fixtures/ = 50-row copies of data/ + broken files
                        test_gui_smoke.py runs the real widgets on Qt's offscreen platform
 tests/make_fixtures.py regenerates the fixtures from data/

@@ -191,3 +191,79 @@ def test_import_dialog_hide_columns_and_remember(win, fx):
     assert dlg2.hidden_columns() == ("Time Stamp (sec)",)
     dlg.close()
     dlg2.close()
+
+
+# ---------------------------------------------------------------- formula panel (3a)
+
+
+def _formula(win, text, mode="LaTeX"):
+    panel = win.formula_panel
+    panel.mode.setCurrentText(mode)
+    panel.input.setText(text)
+    panel.parse_now()
+    win.replot()
+    return panel
+
+
+def test_formula_sliders_move_the_curve(win, fx):
+    """Acceptance 4 in the window: A and omega get sliders; moving them moves the curve."""
+    assert win.open_path(fx("xrd_pattern.xy"))
+    panel = _formula(win, r"y = A \sin(\omega x)")
+    assert panel.error.text() == ""
+    assert panel.preview.pixmap() is not None and not panel.preview.pixmap().isNull()
+    assert list(panel._param_rows) == ["A", "omega"]
+    panel.show_curve.setChecked(True)
+    win.replot()
+    ax = win.figure.axes[0]
+    assert len(ax.lines) == 2
+    before = ax.lines[-1].get_ydata().copy()
+    value, slider, lo, hi = panel._param_rows["A"]
+    slider.setValue(900)  # 0..1000 over -10..10 -> A = 8
+    assert win.ctl.formula.params["A"].value == pytest.approx(8.0)
+    win.replot()
+    assert not (win.figure.axes[0].lines[-1].get_ydata() == before).all()
+    value.setText("2.5")
+    value.editingFinished.emit()
+    assert win.ctl.formula.params["A"].value == 2.5 and slider.value() == 625
+    assert win.errors == []
+
+
+def test_broken_formula_shows_error_and_keeps_running(win, fx):
+    """Acceptance 5 in the window."""
+    assert win.open_path(fx("xrd_pattern.xy"))
+    for bad, mode in [
+        (r"\frac{1}{", "LaTeX"),
+        (r"\int x dx", "LaTeX"),
+        ('__import__("os")', "Plain text"),
+        ("open('x')", "Plain text"),
+        ("x +* 2", "Plain text"),
+    ]:
+        panel = _formula(win, bad, mode)
+        assert panel.error.text(), bad
+        assert win.last_result is not None
+    assert win.errors == []
+
+
+def test_alias_edit_and_add_column(win, fx):
+    assert win.open_path(fx("sps_log.csv"))
+    panel = win.formula_panel
+    rows = {
+        panel.alias_table.item(i, 0).data(Qt.ItemDataRole.UserRole): i
+        for i in range(panel.alias_table.rowCount())
+    }
+    item = panel.alias_table.item(rows["AV Force"], 0)
+    item.setText("F")
+    assert win.ctl.formula.aliases()["F"] == "AV Force"
+    item = panel.alias_table.item(rows["AV Force"], 0)
+    item.setText("bad name")  # refused, old name back
+    assert "not a valid name" in panel.error.text()
+    _formula(win, r"\frac{F}{2}")
+    panel.col_name.setText("Half force")
+    panel.col_unit.setText("kN")
+    panel.add_col.click()
+    assert "Half force" in win.ctl.loaded.data.columns
+    assert win.y_list.findItems("Half force (kN)", Qt.MatchFlag.MatchExactly)
+    panel.columns.setCurrentRow(0)
+    panel.remove_col.click()
+    assert "Half force" not in win.ctl.loaded.data.columns
+    assert win.errors == []
