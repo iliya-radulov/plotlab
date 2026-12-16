@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from plotlab.gui.controller import PREVIEW_ROWS, PlotController
+from plotlab.gui.fit_panel import FitPanel
 from plotlab.gui.formula_panel import FormulaPanel
 from plotlab.gui.import_dialog import ImportDialog, header_labels
 from plotlab.gui.table_model import DataFrameModel
@@ -148,7 +149,15 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.addTab(_scrolled(left), "Plot")
         self.tabs.addTab(_scrolled(self.formula_panel), "Formula")
-        self.tabs.setMinimumWidth(360)
+        self.fit_panel = FitPanel(
+            self.ctl.fit,
+            self.schedule_replot,
+            lambda: self.figure.axes[0].get_xlim() if self.figure.axes else (0.0, 1.0),
+            self.formula_panel.refresh,
+        )
+        self.tabs.addTab(_scrolled(self.fit_panel), "Fit")
+        self.tabs.currentChanged.connect(lambda _i: self.fit_panel.refresh())
+        self.tabs.setMinimumWidth(420)
 
         # plot + preview
         self.figure = Figure(layout="constrained")
@@ -171,7 +180,7 @@ class MainWindow(QMainWindow):
         main.addWidget(self.tabs)
         main.addWidget(right)
         main.setStretchFactor(1, 1)
-        main.setSizes([400, 900])
+        main.setSizes([440, 960])
         self.setCentralWidget(main)
 
         # signals
@@ -454,6 +463,8 @@ class MainWindow(QMainWindow):
             return
         self.last_result = result
         self.formula_panel.show_messages()
+        if self.tabs.currentIndex() == 2:
+            self.fit_panel.refresh()
         self.canvas.draw_idle()
         self.toolbar.update()  # new home view for zoom/pan
         if self.ctl.loaded is not None:

@@ -295,3 +295,7 @@ def test_known_aliases_need_no_braces():
     assert set(parse("x + T_em").names) == {"x", "T_e", "m"}
     assert parse(r"x + 2T_em + \frac{T_em}{x}", names=["x", "T_em"]).names == ("x", "T_em")
     assert parse(r"\theta_DD", names=["theta_DD"]).latex() == r"\theta_{DD}"
+    # names without subscript, too: Tc and other are not products of letters
+    f = parse(r"other = \frac{Tc}{x} + \omega", names=["x", "Tc", "other"])
+    assert f.target == "other" and f.names == ("Tc", "x", "omega")
+    assert set(parse("Tc").names) == {"T", "c"}  # not a known name: plain LaTeX

@@ -206,7 +206,7 @@ def parse(text: str, mode: str = "latex", names=()) -> Formula:
     if not text:
         raise FormulaError("Type a formula.")
     if mode == "latex":
-        target, expr = _parse_latex(_brace_known_names(text, names))
+        target, expr = _parse_latex(*_mark_known_names(text, names))
     elif mode == "text":
         target, expr = _parse_text(text)
     else:
@@ -220,27 +220,44 @@ def parse(text: str, mode: str = "latex", names=()) -> Formula:
     return Formula(text, mode, expr, target, tuple(names))
 
 
-def _brace_known_names(text: str, names) -> str:
+def _mark_known_names(text: str, names) -> tuple[str, dict[str, str]]:
+    """Make known multi-letter names readable for parse_latex.
+
+    ``T_em`` -> ``T_{em}``; a name without subscript such as ``Tc`` or ``other``
+    becomes a placeholder ``N_{6000k}`` (returned in the dict) and is put back after
+    parsing. Plain LaTeX would read both as products of single letters.
+    """
+    plain: dict[str, str] = {}
     for name in sorted(names, key=len, reverse=True):
         base, _, sub = name.partition("_")
+        if not sub and len(name) > 1 and name not in GREEK:
+            key = f"N_{60001 + len(plain)}"
+            pattern = rf"(?<![A-Za-z_\\]){re.escape(name)}(?![A-Za-z0-9_])"
+            new = re.sub(pattern, "N_{" + key[2:] + "}", text)
+            if new != text:
+                plain[key] = name
+                text = new
+            continue
         if len(sub) < 2:
             continue
         slash = r"\\" if base in GREEK else ""
         pattern = rf"(?<![A-Za-z_\\]){slash}{re.escape(base)}_{re.escape(sub)}(?![A-Za-z0-9_])"
         written = latex_name(name)
         text = re.sub(pattern, lambda _m, w=written: w, text)
-    return text
+    return text, plain
 
 
 def _first_index(text: str, name: str) -> tuple[int, str]:
-    i = text.find(name.split("_")[0])
-    return (i if i >= 0 else len(text), name)
+    """Where a name first appears, for listing parameters in the order they are typed."""
+    base = name.split("_")[0]
+    m = re.search(rf"(?<![A-Za-z]){re.escape(base)}(?![A-Za-z])", text)
+    return (m.start() if m else len(text), name)
 
 
 # ---------------------------------------------------------------- LaTeX
 
 
-def _parse_latex(text: str) -> tuple[str | None, sp.Expr]:
+def _parse_latex(text: str, plain: dict[str, str] | None = None) -> tuple[str | None, sp.Expr]:
     from sympy.parsing.latex import LaTeXParsingError, parse_latex
 
     # 1. date/time helpers: \operatorname{hour}(t) -> placeholder function
@@ -307,6 +324,8 @@ def _parse_latex(text: str) -> tuple[str | None, sp.Expr]:
 
     def restore(name: str) -> str:
         name = name.replace("{", "").replace("}", "")
+        if plain and name in plain:
+            return plain[name]
         base, _, sub = name.partition("_")
         if sub in subs:
             sub = subs[sub]

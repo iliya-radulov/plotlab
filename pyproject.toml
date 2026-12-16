@@ -15,6 +15,7 @@ dependencies = [
     "PySide6",
     "sympy",
     "antlr4-python3-runtime==4.11.*",  # the version SymPy's parse_latex is built for
+    "scipy",  # curve_fit (Fit tab)
 ]
 
 [project.scripts]

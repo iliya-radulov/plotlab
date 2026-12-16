@@ -1,6 +1,6 @@
 # PlotLab
 
-A small desktop tool for plotting data files. **Status: Phase 3a (formulas).**
+A small desktop tool for plotting data files. **Status: Phase 3b (formulas and fitting).**
 
 ## Run the app
 
@@ -53,7 +53,8 @@ empty builtins.
   are an initial and a subscript (`Temperature (K)` -> `T_em`). Double-click a
   name to change it (letters, digits, `_`; unique; not a function, `pi` or `e`).
   Under the preview, "Columns:" lists which names of the formula are columns.
-  In LaTeX a name with a long subscript can be written `T_em` or `T_{em}`.
+  In LaTeX a name in the table can be typed as shown (`T_em`, `Tc`); plain LaTeX
+  would read those as products of letters. `T_{em}` also works.
 * **Parameters.** Every other name (`A`, `\omega`, `T_c`, ...) is a parameter with a
   value box, a slider and an editable min/max (default value 1, range -10..10).
   Moving the slider redraws at once.
@@ -72,6 +73,26 @@ empty builtins.
   for X/Y/color/error, and is made again when the import settings change.
 * **Bad values.** Division by zero gives NaN and the count is shown; so do
   undefined values (log of a negative number). Complex results are refused.
+
+## Fitting (tab "Fit")
+
+Fits the formula of the Formula tab with `scipy.optimize.curve_fit` to the
+column named on the left of `=` (if that is a column), otherwise to the first
+plotted Y.
+
+* **Parameters.** Tick which ones are fitted; the others stay fixed. Start
+  values are the parameter values of the Formula tab (editing either changes
+  both). Min / max are optional bounds (blank = none).
+* **Range.** X min / X max (blank = open end; dates for a date X), or
+  **Use current zoom** to take the visible X range of the plot. **All data**
+  clears it. Rows with missing values are left out.
+* **Result.** Value and standard error of each fitted parameter, R², RMSE and
+  the number of points. The fitted curve is drawn (solid, over the fit range)
+  and, if ticked, the residuals in a panel under the plot. **Use fitted values in
+  the Formula tab** copies the values into the parameters.
+* **Failures** are shown as a message: no convergence, start value outside its
+  bounds, too few points, the formula undefined at some points, standard errors
+  that cannot be estimated (parameters that depend on each other).
 
 LaTeX forms that do **not** work (each gives a clear message):
 
@@ -177,10 +198,12 @@ Named presets per file pattern (`*.xy`) are stored with
 src/plotlab/loaders/   data layer (Phase 1)
 src/plotlab/plotting.py  PlotSpec + one function per plot type (PLOT_TYPES), no Qt
 src/plotlab/formula.py   formula parsing, checks, aliases and evaluation, no Qt
+src/plotlab/fit.py       curve_fit wrapper (FitResult), no Qt
 src/plotlab/gui/controller.py  all GUI logic (PlotController), no Qt, tested directly
 src/plotlab/gui/formula_controller.py  formula tab logic (FormulaController), no Qt
+src/plotlab/gui/fit_controller.py      fit tab logic (FitController), no Qt
 src/plotlab/gui/       Qt widgets: main_window.py, import_dialog.py, formula_panel.py,
-                       table_model.py
+                       fit_panel.py, table_model.py
 tests/                 pytest; tests/fixtures/ = 50-row copies of data/ + broken files
                        test_gui_smoke.py runs the real widgets on Qt's offscreen platform
 tests/make_fixtures.py regenerates the fixtures from data/

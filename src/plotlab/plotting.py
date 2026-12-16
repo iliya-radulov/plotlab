@@ -478,13 +478,21 @@ def render(
     label: Callable[[str], str] = str,
     max_points: int = MAX_DISPLAY_POINTS,
     overlays: Sequence[Overlay] = (),
+    residuals: Overlay | None = None,
 ) -> RenderResult:
     """Clear ``fig`` and draw ``spec``. ``label(col)`` gives axis labels with units.
 
-    ``overlays`` are extra curves (formulas, fits) drawn on top with the same X.
+    ``overlays`` are extra curves (formulas, fits) drawn on top with the same X;
+    ``residuals`` (of a fit) go into a small panel under the plot.
     """
     fig.clear()
-    ax = fig.add_subplot(111)
+    rax = None
+    if residuals is not None and spec.plot_type in OVERLAY_TYPES:
+        gs = fig.add_gridspec(2, 1, height_ratios=[3, 1])
+        ax = fig.add_subplot(gs[0])
+        rax = fig.add_subplot(gs[1], sharex=ax)
+    else:
+        ax = fig.add_subplot(111)
     result = RenderResult()
 
     if spec.plot_type not in PLOT_TYPES:
@@ -524,7 +532,21 @@ def render(
         (result.notes if isinstance(msg, Note) else result.warnings).append(str(msg))
     _draw_overlays(ax, spec, overlays, max_points, result)
     _apply_axes(ax, spec, df, label, curves, uses_x, result)
+    if rax is not None:
+        _draw_residuals(ax, rax, residuals, spec)
     return result
+
+
+def _draw_residuals(ax: Axes, rax: Axes, res: Overlay, spec: PlotSpec) -> None:
+    rax.plot(np.asarray(res.x), np.asarray(res.y, dtype=float), ".", markersize=3, color="C3")
+    rax.axhline(0, color="0.3", linewidth=0.8)
+    rax.set_ylabel(res.label)
+    rax.set_xlabel(ax.get_xlabel())
+    ax.set_xlabel("")
+    ax.tick_params(labelbottom=False)
+    _plain_numbers(rax.yaxis)
+    rax.set_axisbelow(True)
+    rax.grid(spec.grid)
 
 
 def _draw_overlays(

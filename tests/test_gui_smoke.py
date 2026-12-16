@@ -267,3 +267,46 @@ def test_alias_edit_and_add_column(win, fx):
     panel.remove_col.click()
     assert "Half force" not in win.ctl.loaded.data.columns
     assert win.errors == []
+
+
+# ---------------------------------------------------------------- fit tab (3b)
+
+
+def test_fit_tab(win, fx, tmp_path):
+    import numpy as np
+    import pandas as pd
+
+    x = np.linspace(-5, 5, 300)
+    p = tmp_path / "peak.csv"
+    pd.DataFrame({"x": x, "counts": 3 * np.exp(-((x - 0.5) ** 2) / 2) + 1}).to_csv(p, index=False)
+    assert win.open_path(p)
+    win.tabs.setCurrentIndex(1)
+    _formula(win, r"y = a \exp(-\frac{(x - b)^2}{2 s^2}) + c")
+    win.tabs.setCurrentIndex(2)
+    fp = win.fit_panel
+    assert fp.params.rowCount() == 4 and "counts" in fp.what.text()
+    fp.params.item(1, 2).setText("0.3")  # start value of b, shared with the Formula tab
+    assert win.ctl.formula.params["b"].value == 0.3
+    fp.params.item(0, 3).setText("0")  # min of a
+    assert win.ctl.fit.bounds["a"] == (0.0, float("inf"))
+    fp.xmin.setText("-4")
+    fp.xmax.setText("4")
+    fp.show_residuals.setChecked(True)
+    fp.run_btn.click()
+    r = win.ctl.fit.result
+    assert r.ok, r.message
+    assert r.values["a"] == pytest.approx(3) and r.values["b"] == pytest.approx(0.5)
+    assert fp.results.rowCount() == 4 and "R² = 1" in fp.stats.text()
+    win.replot()
+    assert len(win.figure.axes) == 2  # plot + residuals
+    fp.apply_btn.click()
+    assert win.ctl.formula.params["b"].value == pytest.approx(0.5)
+    fp.use_zoom.click()
+    assert win.ctl.fit.x_range[0] < -4.9
+    # a failed fit: message, no crash
+    fp.params.item(0, 3).setText("5")  # min of a above the start value
+    fp.run_btn.click()
+    assert "Fit failed" in fp.message.text()
+    fp.params.item(0, 3).setText("abc")
+    assert "Bounds of a" in fp.message.text()
+    assert win.errors == []

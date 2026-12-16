@@ -68,6 +68,9 @@ class PlotController:
         from plotlab.gui.formula_controller import FormulaController
 
         self.formula = FormulaController(self)
+        from plotlab.gui.fit_controller import FitController
+
+        self.fit = FitController(self)
 
     # ------------------------------------------------------------ files
 
@@ -96,6 +99,7 @@ class PlotController:
         self.preset_name = preset.name if preset else None
         self.hidden = preset.hidden_columns if preset else ()
         self.formula.forget_file()
+        self.fit.x_range = (None, None)
         # a new file: new mapping and labels; plot type, grid and legend stay
         old = self.spec
         self.spec = self.default_spec(
@@ -327,13 +331,23 @@ class PlotController:
             fig.clear()
             return RenderResult()
         overlays = []
-        formula_problem = None
+        problems = []
         try:
             curve = self.formula.curve()
         except FormulaError as e:
-            curve, formula_problem = None, str(e)
+            curve = None
+            problems.append(f"Formula curve: {e}")
         if curve is not None:
             overlays.append(curve)
+        residuals = None
+        try:
+            fitted = self.fit.curve()
+            residuals = self.fit.residual_curve()
+        except FormulaError as e:
+            fitted = None
+            problems.append(f"Fit curve: {e}")
+        if fitted is not None:
+            overlays.append(fitted)
         result = render(
             fig,
             self.loaded.data,
@@ -341,9 +355,9 @@ class PlotController:
             self.label,
             self.max_points,
             overlays=overlays,
+            residuals=residuals,
         )
-        if formula_problem:
-            result.warnings.append(f"Formula curve: {formula_problem}")
+        result.warnings += problems
         return result
 
     def effective_spec(self) -> PlotSpec:
