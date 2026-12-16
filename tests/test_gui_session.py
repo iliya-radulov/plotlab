@@ -185,7 +185,7 @@ def test_export_dialogs_and_remembered_values(win, qapp):
     csv.decimal.setCurrentIndex(csv.decimal.findData(","))
     assert "must differ" in csv.problem.text()  # comma + comma
     csv.delimiter.setCurrentIndex(csv.delimiter.findData(";"))
-    assert csv.problem.text() == "" and csv.options() == ex.CsvOptions(";", ",", True)
+    assert csv.problem.text() == "" and csv.options() == ex.CsvOptions(";", ",", True, False)
     win.settings.set_json("export/csv", csv.options().to_dict())
     assert win.csv_options() == ex.CsvOptions(";", ",", True)
 

@@ -140,7 +140,9 @@ LaTeX forms that do **not** work (each gives a clear message):
   formula columns, the formula curve and the fit curve (and residuals if shown),
   every row, column names with units. Choose the delimiter and decimal separator
   (default `,` and `.`) and optional `#` comment lines with the source file and
-  the formulas.
+  the formulas. Times with a time zone are written in UTC with `+00:00`. Optionally
+  also a second file `<name>_formula_grid.csv` with the formula on its dense X grid
+  (the "Grid points" of the Formula tab).
 * **Export fit report…**: `.txt` (aligned text) or `.csv`: parameters with values
   and standard errors (fixed ones marked), R², RMSE, points, range, formula,
   bounds.

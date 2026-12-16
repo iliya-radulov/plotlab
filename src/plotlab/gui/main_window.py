@@ -511,12 +511,13 @@ class MainWindow(QMainWindow):
 
     def export_data(self, path: str | Path, options: ex.CsvOptions | None = None) -> bool:
         try:
-            out = ex.export_csv(self.ctl, path, options)
+            written = ex.export_csv(self.ctl, path, options)
         except (ex.ExportError, OSError, ValueError) as e:
             self.show_error("Cannot export the data", str(e))
             return False
-        self.settings.set_folder("export", Path(out).resolve().parent)
-        self.statusBar().showMessage(f"Data exported: {out}", 8000)
+        self.settings.set_folder("export", written[0].resolve().parent)
+        names = " and ".join(p.name for p in written)
+        self.statusBar().showMessage(f"Data exported: {names}", 8000)
         return True
 
     def ask_export_fit(self) -> None:

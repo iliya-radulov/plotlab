@@ -113,18 +113,17 @@ cd ~/Documents/plotlab
   panel on in both).
 * **CSV formula curve is evaluated on the data rows**, not on the dense grid, so every
   column has the same rows. The dense-grid curve is only for display.
-* **Times in CSV**: zoned times are written in UTC without the zone (pandas ISO
-  format), as on the axis.
+* **Times in CSV**: zoned times are written in UTC with `+00:00` (changed after your
+  answer).
 * **Ask on close** is a three-button question (Save / Discard / Cancel).
 * PIL (already installed with matplotlib) is used in tests only to read the PNG size;
   no new dependency.
 
-## Open questions
-1. Should the session also remember the plot type options of Phase 4b (several files)?
-   The format has `version: 1` so it can grow; I kept it to one file now.
-2. Should "Export plotted data" offer the dense-grid formula curve as a second file?
-3. Is UTC without zone right for time columns in the CSV, or do you want the zone
-   written (`+00:00`)?
+## Open questions (answered 2026-12-16)
+1. Several-file settings in the session: yes, in Phase 4b (the format can grow).
+2. Dense-grid formula curve as a second export file: yes, as an option. Done: a
+   checkbox in the data export writes `<name>_formula_grid.csv`.
+3. Times in the CSV: written with the zone, `+00:00`. Done.
 
 ## Addendum: damaged session files (commit "Session: validate damaged files")
 * `read_session` checks every value against a schema (`session.validate`): text only

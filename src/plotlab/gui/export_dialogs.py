@@ -117,6 +117,9 @@ class CsvExportDialog(QDialog):
         for label, key in DECIMALS.items():
             self.decimal.addItem(label, key)
         self.comment = QCheckBox("Comment lines (# ...) with the source file and formulas")
+        self.formula_grid = QCheckBox(
+            "Also the formula on a dense X grid (second file …_formula_grid.csv)"
+        )
         self.problem = QLabel()
         self.problem.setStyleSheet("color: #b00020")
         note = QLabel(
@@ -133,6 +136,7 @@ class CsvExportDialog(QDialog):
         form.addRow("Delimiter", self.delimiter)
         form.addRow("Decimal separator", self.decimal)
         form.addRow(self.comment)
+        form.addRow(self.formula_grid)
         lay = QVBoxLayout(self)
         lay.addWidget(note)
         lay.addLayout(form)
@@ -149,10 +153,14 @@ class CsvExportDialog(QDialog):
         self.delimiter.setCurrentIndex(max(0, self.delimiter.findData(o.delimiter)))
         self.decimal.setCurrentIndex(max(0, self.decimal.findData(o.decimal)))
         self.comment.setChecked(o.comment_header)
+        self.formula_grid.setChecked(o.formula_grid)
 
     def options(self) -> CsvOptions:
         return CsvOptions(
-            self.delimiter.currentData(), self.decimal.currentData(), self.comment.isChecked()
+            self.delimiter.currentData(),
+            self.decimal.currentData(),
+            self.comment.isChecked(),
+            self.formula_grid.isChecked(),
         )
 
     def _check(self, *_args) -> None:

@@ -99,7 +99,7 @@ def test_csv_has_plotted_columns_and_rows(ctl, tmp_path):
     ctl.fit.set_range(-3, 3)
     ctl.fit.show_residuals = True
     assert ctl.fit.run().ok
-    out = ex.export_csv(ctl, tmp_path / "data.csv")
+    (out,) = ex.export_csv(ctl, tmp_path / "data.csv")
     lines = out.read_text().splitlines()
     assert lines[0].startswith("# PlotLab export of")
     assert any(line.startswith("# Formula (latex): y = a") for line in lines)
@@ -122,7 +122,7 @@ def test_csv_has_plotted_columns_and_rows(ctl, tmp_path):
 
 
 def test_csv_semicolon_decimal_comma_no_comment(ctl, tmp_path):
-    out = ex.export_csv(ctl, tmp_path / "d.csv", ex.CsvOptions(";", ",", False))
+    (out,) = ex.export_csv(ctl, tmp_path / "d.csv", ex.CsvOptions(";", ",", False))
     text = out.read_text()
     assert not text.startswith("#")
     table = pd.read_csv(out, sep=";", decimal=",")
@@ -138,12 +138,12 @@ def test_csv_option_checks(ctl, tmp_path):
 def test_csv_row_number_and_dates(tmp_path, fx):
     c = PlotController(PresetStore(tmp_path / "presets.json"))
     c.open(fx("daily_prices.parquet"))
-    out = ex.export_csv(c, tmp_path / "p.csv")
+    (out,) = ex.export_csv(c, tmp_path / "p.csv")
     table = pd.read_csv(out, comment="#")
     assert list(table.columns) == ["datetime_utc", "price_eur_mwh"]
-    assert table["datetime_utc"].iloc[0] == "2020-01-01"  # UTC, without zone
+    assert table["datetime_utc"].iloc[0] == "2020-01-01 00:00:00+00:00"  # zone written
     c.update_spec(x=None)
-    table = pd.read_csv(ex.export_csv(c, tmp_path / "r.csv"), comment="#")
+    table = pd.read_csv(ex.export_csv(c, tmp_path / "r.csv")[0], comment="#")
     assert table.columns[0] == "Row" and table["Row"].tolist()[:3] == [1, 2, 3]
 
 
@@ -165,3 +165,41 @@ def test_fit_report(ctl, tmp_path):
     assert list(table.columns) == ["parameter", "value", "standard error", "fitted"]
     assert table.set_index("parameter").loc["a", "value"] == pytest.approx(r.values["a"])
     assert table.set_index("parameter").loc["c", "fitted"] == "no (fixed)"
+
+
+def test_formula_on_a_dense_grid_as_second_file(ctl, tmp_path):
+    fc = ctl.formula
+    fc.set_formula(r"y = a x^2")
+    fc.set_param("a", 2)
+    fc.grid_points = 7
+    options = ex.CsvOptions(";", ",", True, formula_grid=True)
+    main, grid = ex.export_csv(ctl, tmp_path / "d.csv", options)
+    assert grid.name == "d_formula_grid.csv"
+    text = grid.read_text()
+    assert "# Formula (latex): y = a x^2" in text and "on 7 evenly spaced X values" in text
+    table = pd.read_csv(grid, sep=";", decimal=",", comment="#")
+    assert list(table.columns) == ["x (mm)", "Formula: y = a x^2"]
+    assert table["x (mm)"].tolist() == pytest.approx(np.linspace(-5, 5, 7))
+    assert table.iloc[:, 1].tolist() == pytest.approx(2 * np.linspace(-5, 5, 7) ** 2)
+    assert len(pd.read_csv(main, sep=";", decimal=",", comment="#")) == 120
+
+
+def test_dense_grid_refused_without_formula_or_with_other_columns(ctl, tmp_path):
+    options = ex.CsvOptions(formula_grid=True)
+    with pytest.raises(ex.ExportError, match="no formula"):
+        ex.export_csv(ctl, tmp_path / "a.csv", options)
+    ctl.formula.set_alias("noise (V)", "n")
+    ctl.formula.set_formula(r"x + n")
+    with pytest.raises(ex.ExportError, match="cannot be written on a grid"):
+        ex.export_csv(ctl, tmp_path / "b.csv", options)
+    assert not (tmp_path / "b.csv").exists()  # nothing half-written
+
+
+def test_dense_grid_with_zoned_dates(tmp_path, fx):
+    c = PlotController(PresetStore(tmp_path / "presets.json"))
+    c.open(fx("daily_prices.parquet"))
+    c.formula.set_formula(r"\operatorname{weekday}(x)")
+    c.formula.grid_points = 3
+    _, grid = ex.export_csv(c, tmp_path / "p.csv", ex.CsvOptions(formula_grid=True))
+    table = pd.read_csv(grid, comment="#")
+    assert table.iloc[0, 0] == "2020-01-01 00:00:00+00:00" and len(table) == 3

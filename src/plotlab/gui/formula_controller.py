@@ -223,7 +223,14 @@ class FormulaController:
                 raise FormulaError("The formula gives dates; it cannot be drawn as a curve.")
             order = _plot_order(x)
             return Overlay(x[order], y[order], label)
-        # dense grid of X
+        grid, values = self.grid_values()
+        return Overlay(grid, values, label)
+
+    def grid_values(self) -> tuple[np.ndarray, np.ndarray]:
+        """The formula on ``grid_points`` evenly spaced X values over the X column's range."""
+        f = self._require()
+        spec = self.ctl.spec
+        df = self.ctl.loaded.data
         if spec.x is None:
             raise FormulaError("A dense grid needs an X column (not the row number).")
         xa = self.x_alias()
@@ -237,7 +244,7 @@ class FormulaController:
         grid = dense_grid(x_data, self.grid_points)
         res = fm.evaluate(f, {xa: grid} if xa else {}, self.param_values(), n=len(grid))
         self.messages = res.messages
-        return Overlay(grid, res.values, label)
+        return grid, res.values
 
     # ------------------------------------------------------------ new columns
 

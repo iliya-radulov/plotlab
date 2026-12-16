@@ -120,6 +120,7 @@ class CsvOptions:
     delimiter: str = ","
     decimal: str = "."
     comment_header: bool = True
+    formula_grid: bool = False  # also write the formula on a dense X grid (second file)
 
     def check(self) -> None:
         if self.delimiter not in (",", ";", "\t", " "):
@@ -183,30 +184,61 @@ def plotted_data(ctl: PlotController) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
-def export_csv(ctl: PlotController, path: str | Path, options: CsvOptions | None = None) -> Path:
+def formula_grid_data(ctl: PlotController) -> pd.DataFrame:
+    """The formula on its dense X grid (``grid_points`` values over the X range)."""
+    fc = ctl.formula
+    if ctl.loaded is None or fc.parsed is None:
+        raise ExportError("There is no formula to export on a grid; type one first.")
+    try:
+        grid, values = fc.grid_values()
+    except FormulaError as e:
+        raise ExportError(f"The formula cannot be written on a grid: {e}") from None
+    x = ctl.spec.x
+    column = ctl.loaded.data[x]
+    if isinstance(column.dtype, pd.DatetimeTZDtype):
+        grid = pd.Series(grid).dt.tz_localize("UTC")
+    return pd.DataFrame({ctl.label(x): grid, f"Formula: {fc.text}": values})
+
+
+def grid_path(path: str | Path) -> Path:
+    """Name of the second file: ``data.csv`` -> ``data_formula_grid.csv``."""
+    path = Path(path)
+    return path.with_name(f"{path.stem}_formula_grid{path.suffix}")
+
+
+def export_csv(
+    ctl: PlotController, path: str | Path, options: CsvOptions | None = None
+) -> list[Path]:
+    """Write the plotted data; with ``formula_grid`` also the formula on a dense grid
+    (:func:`grid_path`). Returns the files written."""
     options = options or CsvOptions()
     options.check()
-    table = plotted_data(ctl)
-    path = Path(path)
-    buf = io.StringIO()
-    if options.comment_header:
-        for line in _comment_lines(ctl):
-            buf.write(f"# {line}\n")
-    table.to_csv(
-        buf,
-        sep=options.delimiter,
-        decimal=options.decimal,
-        index=False,
-        quoting=csv.QUOTE_MINIMAL,
-    )
-    path.write_text(buf.getvalue(), encoding="utf-8")
-    return path
+    tables = [(Path(path), plotted_data(ctl), _comment_lines(ctl))]
+    if options.formula_grid:
+        lines = [*_comment_lines(ctl)[:1], f"Formula ({ctl.formula.mode}): {ctl.formula.text}"]
+        lines.append(f"on {ctl.formula.grid_points} evenly spaced X values")
+        lines.append(_params(ctl.formula.param_values()))
+        tables.append((grid_path(path), formula_grid_data(ctl), lines))
+    for out, table, comments in tables:  # everything is computed before writing
+        buf = io.StringIO()
+        if options.comment_header:
+            for line in comments:
+                buf.write(f"# {line}\n")
+        table.to_csv(
+            buf,
+            sep=options.delimiter,
+            decimal=options.decimal,
+            index=False,
+            quoting=csv.QUOTE_MINIMAL,
+        )
+        out.write_text(buf.getvalue(), encoding="utf-8")
+    return [t[0] for t in tables]
 
 
 def _plain(s: pd.Series):
-    """Zoned times as UTC without zone (the axis shows them like that)."""
+    """Zoned times are written in UTC with the zone (+00:00), so the file is unambiguous."""
     if isinstance(s.dtype, pd.DatetimeTZDtype):
-        return s.dt.tz_convert("UTC").dt.tz_localize(None).to_numpy()
+        return s.dt.tz_convert("UTC")
     return s.to_numpy()
 
 
