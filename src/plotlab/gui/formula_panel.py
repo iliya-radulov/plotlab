@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 
 from plotlab import formula as fm
 from plotlab.formula import FormulaError
-from plotlab.gui.formula_controller import FormulaController
+from plotlab.gui.formula_controller import ROW, FormulaController
 
 SLIDER_STEPS = 1000
 MODES = {"LaTeX": "latex", "Plain text": "text"}
@@ -167,7 +167,12 @@ class FormulaPanel(QWidget):
                 a = QTableWidgetItem(alias)
                 a.setData(Qt.ItemDataRole.UserRole, col)
                 a.setToolTip(f"In LaTeX: {fm.latex_name(alias)}")
-                c = QTableWidgetItem(self.fc.ctl.label(col))
+                if col == ROW:  # built in: row (and x while X is the row number)
+                    a.setFlags(a.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                    a.setToolTip("Built in: the row number 1, 2, 3, ... (cannot be renamed)")
+                c = QTableWidgetItem(
+                    "row number (1, 2, 3, …)" if col == ROW else self.fc.ctl.label(col)
+                )
                 c.setFlags(c.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 self.alias_table.setItem(i, 0, a)
                 self.alias_table.setItem(i, 1, c)
@@ -179,7 +184,10 @@ class FormulaPanel(QWidget):
         fc = self.fc
         used = fc.used_columns()
         self.uses.setText(
-            "Columns: " + ", ".join(f"<b>{a}</b> = {fc.ctl.label(c)}" for a, c in used)
+            "Columns: "
+            + ", ".join(
+                f"<b>{a}</b> = {'row number' if c == ROW else fc.ctl.label(c)}" for a, c in used
+            )
             if used
             else ""
         )

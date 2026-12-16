@@ -498,16 +498,21 @@ _UNIT_SUFFIX = re.compile(r"\s*[\(\[][^()\[\]]*[\)\]]\s*$")
 
 
 def make_aliases(
-    columns: list[str], x: str | None = None, y: str | None = None, keep: dict | None = None
+    columns: list[str],
+    x: str | None = None,
+    y: str | None = None,
+    keep: dict | None = None,
+    reserved: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Short, unique formula names for columns: ``{alias: column}``.
 
     The plotted X and Y get ``x`` and ``y``. Others get the first letter of the name
     plus a subscript (``Moment (emu)`` -> ``M_om``, ``Magnetic Field (Oe)`` -> ``M_f``,
-    ``col3`` -> ``c_3``); ``keep`` ({column: alias}) keeps aliases the user edited.
+    ``col3`` -> ``c_3``); ``keep`` ({column: alias}) keeps aliases the user edited;
+    ``reserved`` ({alias: name}) are fixed names such as ``row``, listed first.
     """
-    out: dict[str, str] = {}
-    taken: set[str] = set()
+    out: dict[str, str] = dict(reserved or {})  # e.g. {"row": "(row number)"}
+    taken: set[str] = set(out)
     keep = keep or {}
     for col in columns:
         a = keep.get(col)

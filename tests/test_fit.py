@@ -230,3 +230,19 @@ def test_row_range_checks_and_zoom(loop):
     assert ft.row_range == (None, None) and ft.run().n_points == 202
     ft.set_range_by("x")  # switching back uses the X range again
     assert ft.range_text() == ("", "")
+
+
+def test_fit_with_row_and_x_as_row_number(loop):
+    loop.update_spec(x=None)  # X = row number: x and row both mean the row
+    loop.formula.set_formula("y = a + b x")
+    ft = loop.fit
+    ft.set_range_by("rows")
+    ft.set_row_range(1, 50)
+    r = ft.run()
+    assert r.ok and r.n_points == 50
+    fig = Figure()
+    loop.render(fig)
+    assert any(line.get_label() == "fit: Moment (emu)" for line in fig.axes[0].lines)
+    loop.formula.set_formula("row = a x")
+    r = ft.run()
+    assert not r.ok and "row number cannot be fitted" in r.message

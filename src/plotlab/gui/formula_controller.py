@@ -20,6 +20,11 @@ from plotlab.plotting import Overlay
 if TYPE_CHECKING:
     from plotlab.gui.controller import PlotController
 
+# The built-in variable "row": the row number, 1, 2, 3, ... (as in the table and
+# the "(row number)" X axis). ROW stands for it where a column name is expected.
+ROW = "(row number)"
+ROW_ALIAS = "row"
+
 DEFAULT_VALUE = 1.0
 DEFAULT_RANGE = (-10.0, 10.0)
 GRID_POINTS = 1000
@@ -92,15 +97,31 @@ class FormulaController:
     # ------------------------------------------------------------ aliases
 
     def aliases(self) -> dict[str, str]:
-        """alias -> column for the numeric and date columns (plotted X and Y: x and y)."""
+        """alias -> column for the numeric and date columns (plotted X and Y: x and y).
+
+        ``row`` is always the row number (1, 2, 3, ...); while the plot's X is the row
+        number, ``x`` is the row number too.
+        """
         spec = self.ctl.spec
         y = spec.ys[0] if spec.ys else None
         cols = self.ctl.plottable_columns()
-        return fm.make_aliases(cols, x=spec.x, y=y, keep=self.alias_edits)
+        keep = {c: a for c, a in self.alias_edits.items() if a != ROW_ALIAS}
+        reserved = {ROW_ALIAS: ROW}
+        if spec.x is None and "x" not in keep.values():
+            reserved["x"] = ROW
+        return fm.make_aliases(cols, x=spec.x, y=y, keep=keep, reserved=reserved)
 
     def set_alias(self, column: str, alias: str) -> None:
         alias = alias.strip()
+        if column == ROW:
+            raise FormulaError("The row number is always called row; it cannot be renamed.")
+        if alias == ROW_ALIAS:
+            raise FormulaError(
+                "row is the built-in row number (1, 2, 3, ...); choose another name."
+            )
         current = self.aliases()
+        if current.get(alias) == ROW:  # x = row number only while no column has x
+            del current[alias]
         fm.check_alias(alias, column, current)
         self.alias_edits[column] = alias
         if self.parsed is not None:  # a name may have moved between alias and parameter
@@ -156,6 +177,9 @@ class FormulaController:
             col = aliases.get(name)
             if col is None:
                 continue
+            if col == ROW:
+                out[name] = np.arange(1, len(df) + 1, dtype=float)
+                continue
             if col not in df.columns:
                 raise FormulaError(f"Column {col!r} (alias {name}) is not in the data.")
             out[name] = column_values(df[col], name)
@@ -178,7 +202,7 @@ class FormulaController:
         return self.parsed
 
     def x_alias(self) -> str | None:
-        x = self.ctl.spec.x
+        x = self.ctl.spec.x if self.ctl.spec.x is not None else ROW
         for a, c in self.aliases().items():
             if c == x:
                 return a

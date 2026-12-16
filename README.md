@@ -53,6 +53,9 @@ empty builtins.
   are an initial and a subscript (`Temperature (K)` -> `T_em`). Double-click a
   name to change it (letters, digits, `_`; unique; not a function, `pi` or `e`).
   Under the preview, "Columns:" lists which names of the formula are columns.
+  `row` is built in: the row number 1, 2, 3, ... as in the table (for example
+  `y - a\,row` removes a linear drift); it cannot be renamed. While the plot's X
+  is "(row number)", `x` is the row number too.
   In LaTeX a name in the table can be typed as shown (`T_em`, `Tc`); plain LaTeX
   would read those as products of letters. `T_{em}` also works.
 * **Parameters.** Every other name (`A`, `\omega`, `T_c`, ...) is a parameter with a

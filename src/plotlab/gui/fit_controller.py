@@ -15,7 +15,7 @@ import pandas as pd
 
 from plotlab.fit import FitResult, fit
 from plotlab.formula import FormulaError, evaluate
-from plotlab.gui.formula_controller import column_values, dense_grid
+from plotlab.gui.formula_controller import ROW, column_values, dense_grid
 from plotlab.plotting import Overlay
 
 if TYPE_CHECKING:
@@ -185,6 +185,8 @@ class FitController:
         f = self.fc.parsed
         aliases = self.fc.aliases()
         if f is not None and f.target in aliases:
+            if aliases[f.target] == ROW:
+                raise FormulaError("The row number cannot be fitted; name a column left of '='.")
             return aliases[f.target]
         if not self.ctl.spec.ys:
             raise FormulaError("Choose a Y column to fit.")

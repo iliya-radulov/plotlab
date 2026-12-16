@@ -167,7 +167,24 @@ Tests:
 * A Fit tab smoke test in rows mode, including a bad row number.
 * Total: 269 passed, ruff clean.
 
-Open point: with X = (row number) the formula name `x` is not defined, because
-no column is plotted on X. Use the row-number plot only to pick the rows, then
-set X back to the field before fitting. I can make `x` mean the row number in
-that case if you want.
+## Addendum 2: the row number in formulas (agreed on 2026-12-16)
+
+* `row` is a built-in name for the row number (1, 2, 3, ...), counted as in
+  the table. It is listed first in the variables table, cannot be renamed, and
+  no column can take the name. It works in LaTeX and in plain text, so
+  `y - a\,row` removes a linear drift.
+* While the plot's X is "(row number)", `x` means the row number too, so `x` is
+  never undefined. When you set X back to a column, `x` is that column again.
+  A column you renamed to `x` yourself keeps the name.
+* The rows to fit are still chosen in Fit → Range by: Rows. There is no `x10`
+  syntax.
+* `row = ...` cannot be fitted; the message says to name a column on the left
+  of `=`.
+
+Tests:
+* `row` in LaTeX and in plain text, as a new column, and in the "Columns:"
+  line; it cannot be renamed or taken by a column.
+* `x` as the row number for the curve and evaluation, back to the field after
+  changing X, and a user's own `x` kept.
+* A fit with X = row number, and a fit of `row` refused.
+* Total: 273 passed, ruff clean.

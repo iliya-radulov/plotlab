@@ -38,6 +38,7 @@ def test_aliases_follow_plotted_columns(ctl, ppms_like):
     ctl.update_spec(x="Magnetic Field (Oe)", ys=["Moment (emu)"])
     fc = ctl.formula
     assert fc.aliases() == {
+        "row": "(row number)",
         "x": "Magnetic Field (Oe)",
         "y": "Moment (emu)",
         "T_em": "Temperature (K)",
@@ -197,3 +198,53 @@ def test_used_columns_are_listed(ctl, ppms_like):
     ctl.open(ppms_like)
     ctl.formula.set_formula(r"\frac{y}{T_em} + A")
     assert ctl.formula.used_columns() == [("y", "Moment (emu)"), ("T_em", "Temperature (K)")]
+
+
+# ---------------------------------------------------------------- built-in row number
+
+
+def test_row_is_always_available(ctl, ppms_like):
+    ctl.open(ppms_like)
+    fc = ctl.formula
+    assert fc.aliases()["row"] == "(row number)"
+    for text, mode in [(r"y - a\,row", "latex"), ("y - a*row", "text")]:
+        fc.set_formula(text, mode)
+        assert fc.parameter_names() == ["a"]  # row is not a parameter
+        fc.set_param("a", 0.5)
+        values = fc.evaluate_rows()
+        expected = ctl.loaded.data["Moment (emu)"].to_numpy() - 0.5 * np.arange(1, 22)
+        assert values == pytest.approx(expected)
+    fc.set_formula("row")
+    fc.add_column("Row no")
+    assert ctl.loaded.data["Row no"].tolist() == list(range(1, 22))
+    assert fc.used_columns() == [("row", "(row number)")]
+
+
+def test_row_cannot_be_renamed_or_taken(ctl, ppms_like):
+    ctl.open(ppms_like)
+    fc = ctl.formula
+    with pytest.raises(FormulaError, match="cannot be renamed"):
+        fc.set_alias("(row number)", "n")
+    with pytest.raises(FormulaError, match="built-in row number"):
+        fc.set_alias("Temperature (K)", "row")
+
+
+def test_x_is_the_row_number_while_x_axis_is_row_number(ctl, ppms_like):
+    ctl.open(ppms_like)
+    ctl.update_spec(x=None)
+    fc = ctl.formula
+    aliases = fc.aliases()
+    assert aliases["x"] == aliases["row"] == "(row number)"
+    assert "Magnetic Field (Oe)" in aliases.values()  # still usable under its own name
+    fc.set_formula("2 x")
+    assert fc.parameter_names() == []
+    assert fc.evaluate_rows().tolist() == [2.0 * i for i in range(1, 22)]
+    fc.show_curve = True
+    ov = fc.curve()
+    assert ov.x.tolist() == list(range(1, 22)) and ov.y.tolist() == [2.0 * i for i in range(1, 22)]
+    ctl.update_spec(x="Magnetic Field (Oe)")  # x is the field again
+    assert fc.aliases()["x"] == "Magnetic Field (Oe)"
+    # a column the user renamed to x keeps x even while X is the row number
+    ctl.update_spec(x=None)
+    fc.set_alias("Temperature (K)", "x")
+    assert fc.aliases()["x"] == "Temperature (K)" and fc.aliases()["row"] == "(row number)"
