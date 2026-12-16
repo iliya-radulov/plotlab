@@ -6,7 +6,7 @@
 cd ~/Documents/plotlab
 source .venv/bin/activate
 plotlab                          # or: python -m plotlab [file]
-pytest -q                        # 152 tests, includes the offscreen Qt smoke tests
+pytest -q                        # 156 tests, includes the offscreen Qt smoke tests
 ruff check . && ruff format --check .
 ```
 
@@ -53,6 +53,11 @@ No new dependencies (heatmap and contour use matplotlib only, no SciPy).
   - Otherwise the points are triangulated (`tripcolor`). The status bar says "Scattered
     points (800), triangulated".
   - Points that all lie on a line give a message instead of a crash.
+- **Data that is not a map:** if the points trace a curve (Y changes smoothly with X,
+  as in a time series), or if most of the triangulated area would be bridging gaps, the
+  data is not interpolated. The points are shown colored by Z, with a message saying
+  why. Smaller gaps in real scattered maps (holes, edges) are left empty instead of
+  being filled in.
 - **Contour:** the same two cases (`contourf` on a grid, `tricontourf` on scattered
   points), with filled levels plus thin black lines. The "Contour levels" box sets the
   number of levels.
@@ -61,11 +66,11 @@ No new dependencies (heatmap and contour use matplotlib only, no SciPy).
 - **Controls the plot type does not use are greyed out** (Z, levels, color by, errors).
   Their values are kept for when you switch back, and they cause no warnings.
 
-## Verified by automated tests (152, all pass on the Mac)
+## Verified by automated tests (156, all pass on the Mac)
 
 | File | Tests | New in this round |
 |---|---|---|
-| test_plotting.py | 37 | X/Y error bars for 3 types, bar errors, errors + color by, negative errors, errors with downsampling, PPMS Moment ± M. Std. Err., grid detection (shuffled, float noise, missing cells), heatmap on a grid and scattered, contour on both, missing Z, points on a line, no offset on time stamps |
+| test_plotting.py | 41 | X/Y error bars for 3 types, bar errors, errors + color by, negative errors, errors with downsampling, PPMS Moment ± M. Std. Err., grid detection (shuffled, float noise, missing cells), heatmap on a grid and scattered, contour on both, missing Z, points on a line, no offset on time stamps, SPS time series not interpolated (heatmap and contour), curve detection, a hole in a scattered map left empty |
 | test_controller.py | 41 | default mapping for all 13 fixtures, SPS log, counters/time skipped, fallback, remembered mapping + hidden columns across a restart, missing remembered columns, forget, plain presets don't store the mapping, old preset files, Z auto-pick, unused settings kept but not applied, remembered Z/errors |
 | test_gui_smoke.py | 9 | all 7 plot types with enabled/disabled controls, hide a column + remember in the dialog, mapping change saved, dialog shows the remembered state |
 | loader tests | 65 | unchanged |
@@ -77,8 +82,14 @@ No new dependencies (heatmap and contour use matplotlib only, no SciPy).
 - Temperature vs a raw PPMS time stamp: plain numbers, no offset.
 - A synthetic 60 × 45 grid as a heatmap, and 800 scattered points as a contour.
 
-None of your sample files is an X–Y–Z map, so heatmap and contour have only been tried
-on generated data.
+- Checked against `sps_log.csv`, as you suggested:
+  - Process time / SV Temperature / AV abs. pressure, and Process time / AV Pyro top /
+    AV Force: before this check, the heatmap filled the whole triangle between the heating
+    and cooling ramps with invented colors. Now they are shown as colored points (the
+    pump-down from 1000 mbar is visible at the start), with a message.
+  - AV Pyro top / AV Force / AV Rel. Piston T: the pyrometer and force values are
+    quantized (0.1 steps), so they form a coarse grid. The heatmap shows the average piston
+    travel for each pair, with some empty cells; the status bar says so.
 
 ## Decisions I made (with reasons)
 
@@ -99,10 +110,11 @@ on generated data.
 
 ## Open questions
 
-1. Is the PPMS default (Temperature vs Field) acceptable, or should Moment be preferred
-   as Y when it exists?
-2. Do you have a real X–Y–Z sample (for example a map or a T–H scan) to check heatmap
-   and contour against?
+1. The SPS log is a time series, so it can't show a real area heatmap. If you ever have a
+   measured map (for example a T–H grid of moments, or a position scan), I'd like to check
+   heatmap and contour against it.
+
+PPMS default: kept as Temperature vs Field, as you said.
 
 ## Not done
 

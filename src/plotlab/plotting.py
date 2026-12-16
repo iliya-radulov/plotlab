@@ -300,6 +300,58 @@ def _snap(a: np.ndarray) -> np.ndarray:
     return np.round(a / scale, 9) * scale
 
 
+# A triangle is a gap if its longest edge is this many times the median edge
+# (in axis-range units, so X and Y in different units count equally).
+GAP_EDGE_FACTOR = 6.0
+# If gap triangles cover more than this fraction of the triangulated area, the
+# points do not cover an area (e.g. a time series) and are not interpolated.
+MAX_GAP_FRACTION = 0.5
+
+
+def long_triangles(tri) -> np.ndarray:
+    """Boolean mask of triangles that bridge gaps where there is no data."""
+    x, y = tri.x, tri.y
+    sx = np.ptp(x) or 1.0
+    sy = np.ptp(y) or 1.0
+    pts = np.column_stack([x / sx, y / sy])[tri.triangles]  # (n, 3, 2)
+    edges = np.linalg.norm(pts - np.roll(pts, 1, axis=1), axis=2)  # (n, 3)
+    longest = edges.max(axis=1)
+    median = np.median(edges)
+    if median == 0:
+        return np.zeros(len(longest), dtype=bool)
+    return longest > GAP_EDGE_FACTOR * median
+
+
+# Neighbours (sorted by X) whose Y differs by less than this share of the Y range,
+# in the median, mean the points trace a curve Y(X) rather than cover an area.
+CURVE_STEP = 0.02
+
+
+def follows_a_curve(x: np.ndarray, y: np.ndarray) -> bool:
+    """True for a time series or a sweep: Y is (nearly) a smooth function of X."""
+    if len(x) < 3:
+        return True
+    ry = np.ptp(y)
+    if ry == 0:
+        return True
+    order = np.argsort(x, kind="stable")
+    step = np.median(np.abs(np.diff(y[order]))) / ry
+    return bool(step < CURVE_STEP)
+
+
+def gap_area_fraction(tri, gaps: np.ndarray) -> float:
+    """Share of the triangulated area (in axis-range units) covered by gap triangles."""
+    sx = np.ptp(tri.x) or 1.0
+    sy = np.ptp(tri.y) or 1.0
+    p = np.column_stack([tri.x / sx, tri.y / sy])[tri.triangles]
+    a, b, c = p[:, 0], p[:, 1], p[:, 2]
+    area = 0.5 * np.abs(
+        (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (c[:, 0] - a[:, 0]) * (b[:, 1] - a[:, 1])
+    )
+    total = area.sum()
+    return float(area[gaps].sum() / total) if total > 0 else 1.0
+
+
 def plot_heatmap(ax: Axes, curves: list[Curve], spec: PlotSpec) -> list[str]:
     return _xyz(ax, curves, spec, contour=False)
 
@@ -333,17 +385,40 @@ def _xyz(ax: Axes, curves: list[Curve], spec: PlotSpec, contour: bool) -> list[s
     else:
         if len(x) > MAX_TRIANGULATED:
             warnings.append(f"{len(x):,} scattered points: triangulating them is slow.")
-        try:
-            tri = Triangulation(x, y)
+        why = None
+        tri = gaps = None
+        if follows_a_curve(x, y):
+            why = "path"
+        else:
+            try:
+                tri = Triangulation(x, y)
+                gaps = long_triangles(tri)
+            except (ValueError, RuntimeError) as e:
+                why = f"Could not triangulate the points (are they all on a line?): {e}"
+            else:
+                if gap_area_fraction(tri, gaps) > MAX_GAP_FRACTION:
+                    why = "path"
+        if why is not None:
+            # The points follow a path (e.g. a time series), they do not cover an area:
+            # interpolating between them would invent values. Show the points themselves.
+            m = ax.scatter(x, y, c=z, s=9, cmap="viridis")
+            if why == "path":
+                why = (
+                    f"These points lie along a path, not over an area, so a {spec.plot_type} "
+                    "would fill large gaps with invented values."
+                )
+            warnings.append(why + " They are shown as points colored by Z instead.")
+            warnings_note = f"Scattered points ({len(x):,}), not an area."
+        else:
+            tri.set_mask(gaps)
             if contour:
                 m = ax.tricontourf(tri, z, levels=levels, cmap="viridis")
                 ax.tricontour(tri, z, levels=m.levels, colors="k", linewidths=0.5)
             else:
                 m = ax.tripcolor(tri, z, shading="gouraud", cmap="viridis")
-        except (ValueError, RuntimeError) as e:
-            warnings.append(f"Could not triangulate the points (are they all on a line?): {e}")
-            return warnings
-        warnings_note = f"Scattered points ({len(x):,}), triangulated."
+            warnings_note = f"Scattered points ({len(x):,}), triangulated."
+            if gaps.any():
+                warnings_note += f" {int(gaps.sum())} triangle(s) across gaps left empty."
     if c.x is not None and _is_datetime(c.x):
         ax.xaxis_date()
     _colorbar(ax, m, curves)

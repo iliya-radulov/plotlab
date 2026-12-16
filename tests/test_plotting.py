@@ -362,3 +362,41 @@ def test_heatmap_uses_first_y_only():
     df = _regular().assign(y2=1.0)
     r = render(Figure(), df, PlotSpec("heatmap", "x", ("y", "y2"), z="z"))
     assert any("first Y column only" in w for w in r.warnings)
+
+
+# ---------------------------------------------------------------- heatmap on non-map data
+
+
+@pytest.mark.parametrize("kind", ["heatmap", "contour"])
+def test_time_series_is_not_interpolated(fx, kind):
+    """SPS log: temperature and pressure against time trace a path, not an area."""
+    d = load_file(fx("sps_log.csv"))
+    fig = Figure()
+    spec = PlotSpec(kind, "Process time (s)", ("SV Temperature",), z="AV abs. pressure")
+    r = render(fig, d.data, spec, d.axis_label)
+    ax = fig.axes[0]
+    assert any("lie along a path" in w for w in r.warnings)
+    assert len(ax.collections) == 1 and isinstance(ax.collections[0], PathCollection)
+    assert fig.axes[1].get_ylabel() == "AV abs. pressure (mbar(a)"  # unit as in the file
+
+
+def test_curve_detection():
+    from plotlab.plotting import follows_a_curve
+
+    t = np.arange(1000.0)
+    assert follows_a_curve(t, np.sin(t / 100))  # time series
+    assert follows_a_curve(t, np.round(np.sin(t / 100), 1))  # quantized readings
+    s = _scattered(1000)
+    assert not follows_a_curve(s["x"].to_numpy(), s["y"].to_numpy())
+
+
+def test_scattered_area_with_a_hole_leaves_the_hole_empty():
+    from matplotlib.collections import TriMesh
+
+    s = _scattered(3000)
+    s = s[(s["x"] - 0.5) ** 2 + s["y"] ** 2 > 0.3**2]  # a round hole in the middle
+    fig = Figure()
+    r = render(fig, s, PlotSpec("heatmap", "x", ("y",), z="z"))
+    mesh = [c for c in fig.axes[0].collections if isinstance(c, TriMesh)]
+    assert mesh and r.warnings == []
+    assert any("across gaps left empty" in n for n in r.notes)
