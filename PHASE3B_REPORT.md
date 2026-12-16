@@ -140,3 +140,34 @@ bec1f53 Loader checks: decimal/single-column/units warnings, option validation, 
 266 passed in 3.9s
 ruff check: All checks passed!   ruff format --check: 42 files already formatted
 ```
+
+## Addendum: fit range by row (asked for on 2026-12-16)
+
+The Fit tab now has **Range by: X values / Rows**.
+
+* Rows are counted from 1, as in the table under the plot. Type the first and
+  last row; a blank box means an open end.
+* With X = (row number) in the Plot tab, **Use current zoom** picks the visible
+  rows. With another X, the button explains this instead of guessing.
+* Under the boxes the tab shows what the rows cover, for example "Rows 9 to
+  29 of 50; X from 40000 to -40000".
+* Each mode keeps its own range, so switching back and forth loses nothing.
+* Bad input gives a message, and no fit runs. Bad input means first > last,
+  more rows than the file has, 0, 1.5 or text.
+
+**Checked on a real PPMS file.** I fitted the rows of one sweep (from the highest to
+the lowest field) with `M_{sat} \tanh((x - H_c)/H_0) + \chi x`.
+* Result: R² close to 1, with a plausible coercive field and saturation moment.
+* With an X range, the same formula gave a much lower R².
+
+Tests:
+* A synthetic loop fits H_c = +1000 on the up branch and -1000 on the down
+  branch; the X range does much worse.
+* Row checks, zoom to rows, and the rows kept after changing X back.
+* A Fit tab smoke test in rows mode, including a bad row number.
+* Total: 269 passed, ruff clean.
+
+Open point: with X = (row number) the formula name `x` is not defined, because
+no column is plotted on X. Use the row-number plot only to pick the rows, then
+set X back to the field before fitting. I can make `x` mean the row number in
+that case if you want.

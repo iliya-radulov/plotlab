@@ -310,3 +310,29 @@ def test_fit_tab(win, fx, tmp_path):
     fp.params.item(0, 3).setText("abc")
     assert "Bounds of a" in fp.message.text()
     assert win.errors == []
+
+
+def test_fit_tab_range_by_rows(win, tmp_path):
+    import numpy as np
+    import pandas as pd
+
+    h = np.concatenate([np.linspace(5, -5, 51), np.linspace(-5, 5, 51)])
+    m = np.tanh(h - np.r_[np.full(51, -1.0), np.full(51, 1.0)])
+    p = tmp_path / "loop.csv"
+    pd.DataFrame({"H": h, "M": m}).to_csv(p, index=False)
+    assert win.open_path(p)
+    _formula(win, r"y = a \tanh(x - b)")
+    win.tabs.setCurrentIndex(2)
+    fp = win.fit_panel
+    fp.range_by.setCurrentIndex(fp.range_by.findData("rows"))
+    assert win.ctl.fit.range_by == "rows"
+    fp.xmin.setText("52")
+    fp.xmax.setText("102")
+    fp.run_btn.click()
+    r = win.ctl.fit.result
+    assert r.ok and r.n_points == 51 and r.values["b"] == pytest.approx(1)
+    assert "Rows 52 to 102 of 102" in fp.range_info.text()
+    fp.xmax.setText("500")
+    fp.run_btn.click()  # bad range: message, the old result stays
+    assert "only 102 rows" in fp.message.text() and win.ctl.fit.result is r
+    assert win.errors == []

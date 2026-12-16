@@ -169,3 +169,64 @@ def test_fit_on_date_x(fx, tmp_path):
     assert r.n_points == 37
     c.fit.set_range("2020-01-01", "2020-01-10 12:00")
     assert c.fit.range_text() == ("2020-01-01 00:00:00", "2020-01-10 12:00:00")
+
+
+# ---------------------------------------------------------------- fit range by rows
+
+
+@pytest.fixture
+def loop(tmp_path):
+    """A hysteresis loop: field down from +5000 to -5000, then up again."""
+    h = np.concatenate([np.linspace(5000, -5000, 101), np.linspace(-5000, 5000, 101)])
+    branch = np.r_[np.full(101, -1.0), np.full(101, 1.0)]  # down: Hc = -1000, up: +1000
+    m = 8 * np.tanh((h - branch * 1000) / 800)
+    p = tmp_path / "loop.csv"
+    pd.DataFrame({"Field (Oe)": h, "Moment (emu)": m}).to_csv(p, index=False)
+    c = PlotController(PresetStore(tmp_path / "presets.json"))
+    c.open(p)
+    c.update_spec(x="Field (Oe)", ys=["Moment (emu)"])
+    c.formula.set_formula(r"y = M_{sat} \tanh(\frac{x - H_c}{H_0})")
+    c.formula.set_param("M_sat", 7)
+    c.formula.set_param("H_0", 500)
+    return c
+
+
+def test_fit_one_branch_by_rows(loop):
+    ft = loop.fit
+    ft.set_range_by("rows")
+    ft.set_row_range("102", "202")  # the up sweep
+    assert ft.range_text() == ("102", "202")
+    assert ft.range_summary().startswith("Rows 102 to 202 of 202; X from -5000 to 5000")
+    r = ft.run()
+    assert r.ok and r.n_points == 101
+    assert r.values["H_c"] == pytest.approx(1000, abs=1) and r.r_squared > 0.9999
+    ft.set_row_range(1, 101)  # the down sweep
+    assert ft.run().values["H_c"] == pytest.approx(-1000, abs=1)
+    # the same X range holds both branches: a much worse fit
+    ft.set_range_by("x")
+    ft.set_range(-5000, 5000)
+    assert ft.run().r_squared < 0.95
+
+
+def test_row_range_checks_and_zoom(loop):
+    ft = loop.fit
+    ft.set_range_by("rows")
+    with pytest.raises(FormulaError, match="first row <= last row"):
+        ft.set_row_range(50, 10)
+    with pytest.raises(FormulaError, match="only 202 rows"):
+        ft.set_row_range(1, 500)
+    for bad in ("0", "1.5", "abc"):
+        with pytest.raises(FormulaError, match="not a row number"):
+            ft.set_row_range(bad, None)
+    with pytest.raises(FormulaError, match="row number"):
+        ft.range_from_view((10.0, 50.0))  # X is the field, not the row number
+    loop.update_spec(x=None)
+    ft.range_from_view((101.4, 250.0))
+    assert ft.row_range == (102, 202)
+    loop.update_spec(x="Field (Oe)")  # the rows stay chosen when X is changed back
+    loop.formula.refresh()
+    assert ft.row_range == (102, 202) and ft.run().n_points == 101
+    ft.set_row_range("", "")
+    assert ft.row_range == (None, None) and ft.run().n_points == 202
+    ft.set_range_by("x")  # switching back uses the X range again
+    assert ft.range_text() == ("", "")

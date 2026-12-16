@@ -12,6 +12,7 @@ import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -29,6 +30,7 @@ from plotlab.formula import FormulaError
 from plotlab.gui.fit_controller import FitController
 
 PARAM_HEADERS = ["Parameter", "Fit", "Start", "Min", "Max"]
+RANGE_BY = {"X values": "x", "Rows": "rows"}
 # Start is the parameter value of the Formula tab (editing either changes both).
 
 
@@ -66,12 +68,18 @@ class FitPanel(QWidget):
         pl.addWidget(self.params)
         pl.addWidget(hint)
 
+        self.range_by = QComboBox()
+        for label, key in RANGE_BY.items():
+            self.range_by.addItem(label, key)
         self.xmin = QLineEdit(placeholderText="all")
         self.xmax = QLineEdit(placeholderText="all")
         self.use_zoom = QPushButton("Use current zoom")
         self.clear_range = QPushButton("All data")
-        r_box = QGroupBox("Fit range (X)")
+        self.range_info = QLabel(wordWrap=True)
+        self.range_info.setStyleSheet("color: #666")
+        r_box = QGroupBox("Fit range")
         rl = QFormLayout(r_box)
+        rl.addRow("Range by", self.range_by)
         row = QHBoxLayout()
         row.addWidget(self.xmin)
         row.addWidget(QLabel("to"))
@@ -81,6 +89,7 @@ class FitPanel(QWidget):
         row.addWidget(self.use_zoom)
         row.addWidget(self.clear_range)
         rl.addRow(row)
+        rl.addRow(self.range_info)
 
         self.run_btn = QPushButton("Fit")
         self.run_btn.setDefault(True)
@@ -117,6 +126,7 @@ class FitPanel(QWidget):
         self.xmin.editingFinished.connect(self._on_range)
         self.xmax.editingFinished.connect(self._on_range)
         self.use_zoom.clicked.connect(self._on_zoom)
+        self.range_by.currentIndexChanged.connect(self._on_range_by)
         self.clear_range.clicked.connect(self._on_clear_range)
         self.run_btn.clicked.connect(self.run)
         self.show_fit.toggled.connect(self._on_show)
@@ -157,9 +167,11 @@ class FitPanel(QWidget):
                 for col, cell in enumerate(cells):
                     cell.setData(Qt.ItemDataRole.UserRole, name)
                     self.params.setItem(i, col, cell)
+            self.range_by.setCurrentIndex(self.range_by.findData(ft.range_by))
             lo, hi = ft.range_text()
             self.xmin.setText(lo)
             self.xmax.setText(hi)
+            self._show_range_info()
             self.run_btn.setEnabled(fc.parsed is not None and fc.ctl.loaded is not None)
             self._show_result()
         finally:
@@ -228,15 +240,32 @@ class FitPanel(QWidget):
                 return
             self.message.clear()
 
-    def _on_range(self) -> None:
+    def _show_range_info(self) -> None:
+        if self.ft.range_by == "rows":
+            info = self.ft.range_summary()
+            if self.ft.ctl.spec.x is not None:
+                info += " Rows count from 1. To pick them by zooming, plot X = (row number)."
+        else:
+            info = "Blank = open end. For a date X, type dates (2020-01-01 12:00)."
+        self.range_info.setText(info)
+
+    def _on_range_by(self, *_args) -> None:
         if self._updating:
             return
+        self.ft.set_range_by(self.range_by.currentData())
+        self.refresh()
+
+    def _on_range(self) -> bool:
+        if self._updating:
+            return True
         try:
-            self.ft.set_range(self.xmin.text(), self.xmax.text())
+            self.ft.set_range_text(self.xmin.text(), self.xmax.text())
         except FormulaError as e:
             self._fail(f"Fit range: {e}")
-            return
+            return False
         self.message.clear()
+        self._show_range_info()
+        return True
 
     def _on_zoom(self) -> None:
         try:
@@ -247,7 +276,7 @@ class FitPanel(QWidget):
         self.refresh()
 
     def _on_clear_range(self) -> None:
-        self.ft.x_range = (None, None)
+        self.ft.clear_range()
         self.refresh()
 
     def _on_show(self, *_args) -> None:
@@ -256,7 +285,8 @@ class FitPanel(QWidget):
         self._changed()
 
     def run(self) -> None:
-        self._on_range()
+        if not self._on_range():
+            return
         self.ft.run()
         self.refresh()
         self._changed()

@@ -29,7 +29,9 @@ class FitController:
     ctl: PlotController
     fixed: set[str] = field(default_factory=set)  # parameters NOT fitted
     bounds: dict[str, tuple[float, float]] = field(default_factory=dict)
+    range_by: str = "x"  # "x": X min/max; "rows": first/last row
     x_range: tuple[object, object] = (None, None)  # in X units (number or datetime64)
+    row_range: tuple[int | None, int | None] = (None, None)  # 1-based, both included
     show_fit: bool = True
     show_residuals: bool = False
     result: FitResult | None = None
@@ -65,8 +67,53 @@ class FitController:
             raise FormulaError("The fit range needs X min < X max.")
         self.x_range = (lo, hi)
 
+    def set_range_by(self, by: str) -> None:
+        if by not in ("x", "rows"):
+            raise FormulaError(f"Unknown fit range type {by!r}.")
+        self.range_by = by
+
+    def set_row_range(self, first, last) -> None:
+        """Rows of the fit, counted from 1 as in the table and the row-number axis."""
+        first, last = self._row(first, "First row"), self._row(last, "Last row")
+        if first is not None and last is not None and first > last:
+            raise FormulaError("The fit range needs first row <= last row.")
+        self.row_range = (first, last)
+
+    def _row(self, v, what: str) -> int | None:
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return None
+        try:
+            f = float(v)
+        except ValueError:
+            raise FormulaError(f"{what}: {v!r} is not a row number.") from None
+        if not f.is_integer() or f < 1:
+            raise FormulaError(f"{what}: {v!r} is not a row number (1, 2, 3, ...).")
+        n = len(self.ctl.loaded.data) if self.ctl.loaded is not None else None
+        if n is not None and f > n:
+            raise FormulaError(f"{what}: the file has only {n} rows.")
+        return int(f)
+
+    def clear_range(self) -> None:
+        self.x_range = (None, None)
+        self.row_range = (None, None)
+
     def range_from_view(self, xlim: tuple[float, float]) -> None:
-        """Use the visible X range of the plot (after zooming) as the fit range."""
+        """Use the visible X range of the plot (after zooming) as the fit range.
+
+        For a range by rows this needs the row number on X."""
+        if self.range_by == "rows":
+            if self.ctl.spec.x is not None:
+                raise FormulaError(
+                    "To pick rows by zooming, choose X = (row number) in the Plot tab, "
+                    "or type the first and last row."
+                )
+            n = len(self.ctl.loaded.data)
+            lo, hi = sorted(xlim)
+            first, last = max(1, int(np.ceil(lo))), min(n, int(np.floor(hi)))
+            if first > last:
+                raise FormulaError("No rows are visible.")
+            self.row_range = (first, last)
+            return
         lo, hi = sorted(xlim)
         if self._x_is_date():
             lo, hi = (
@@ -98,7 +145,33 @@ class FitController:
         return out
 
     def range_text(self) -> tuple[str, str]:
-        return tuple("" if v is None else _fmt(v) for v in self.x_range)
+        values = self.row_range if self.range_by == "rows" else self.x_range
+        return tuple("" if v is None else _fmt(v) for v in values)
+
+    def range_summary(self) -> str:
+        """For a range by rows: which X values those rows cover."""
+        if self.range_by != "rows" or self.ctl.loaded is None:
+            return ""
+        n = len(self.ctl.loaded.data)
+        first, last = self.row_range
+        first, last = first or 1, last or n
+        x = self.x_values()[first - 1 : last]
+        if np.issubdtype(x.dtype, np.datetime64):
+            x = x[~np.isnat(x)]
+        else:
+            x = x[np.isfinite(x)]
+        text = f"Rows {first} to {last} of {n}"
+        if len(x) and self.ctl.spec.x is not None:
+            text += f"; X from {_fmt(x[0])} to {_fmt(x[-1])}"
+            text += f" (min {_fmt(x.min())}, max {_fmt(x.max())})"
+        return text + "."
+
+    def set_range_text(self, lo: str, hi: str) -> None:
+        """From the two range boxes of the Fit tab (X or rows, as chosen)."""
+        if self.range_by == "rows":
+            self.set_row_range(lo, hi)
+        else:
+            self.set_range(lo, hi)
 
     # ------------------------------------------------------------ fitting
 
@@ -143,7 +216,14 @@ class FitController:
         if np.issubdtype(y.dtype, np.datetime64):
             raise FormulaError("Cannot fit a date/time column.")
         mask = np.ones(len(df), dtype=bool)
-        lo, hi = self.x_range
+        lo, hi = self.x_range if self.range_by == "x" else (None, None)
+        if self.range_by == "rows":
+            first, last = self.row_range
+            rows = np.arange(1, len(df) + 1)
+            if first is not None:
+                mask &= rows >= first
+            if last is not None:
+                mask &= rows <= last
         if lo is not None or hi is not None:
             x = self.x_values()
             if lo is not None:
@@ -209,4 +289,8 @@ class FitController:
 def _fmt(v) -> str:
     if isinstance(v, np.datetime64):
         return str(pd.Timestamp(v))
+    if isinstance(v, int | np.integer):
+        return str(v)
+    if isinstance(v, np.floating):
+        v = float(v)
     return f"{v:g}"

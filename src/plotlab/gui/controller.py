@@ -99,7 +99,7 @@ class PlotController:
         self.preset_name = preset.name if preset else None
         self.hidden = preset.hidden_columns if preset else ()
         self.formula.forget_file()
-        self.fit.x_range = (None, None)
+        self.fit.clear_range()
         # a new file: new mapping and labels; plot type, grid and legend stay
         old = self.spec
         self.spec = self.default_spec(

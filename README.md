@@ -83,9 +83,13 @@ plotted Y.
 * **Parameters.** Tick which ones are fitted; the others stay fixed. Start
   values are the parameter values of the Formula tab (editing either changes
   both). Min / max are optional bounds (blank = none).
-* **Range.** X min / X max (blank = open end; dates for a date X), or
-  **Use current zoom** to take the visible X range of the plot. **All data**
-  clears it. Rows with missing values are left out.
+* **Range.** "Range by X values": X min / X max (blank = open end; dates for a
+  date X), or **Use current zoom** to take the visible X range of the plot.
+  "Range by Rows": first and last row, counted from 1 as in the table; with
+  X = (row number) in the Plot tab, **Use current zoom** picks the visible rows.
+  Use rows to fit one branch of a hysteresis loop (an X range holds both sweep
+  directions). The tab shows which X values the rows cover. **All data** clears
+  the range. Rows with missing values are left out.
 * **Result.** Value and standard error of each fitted parameter, R², RMSE and
   the number of points. The fitted curve is drawn (solid, over the fit range)
   and, if ticked, the residuals in a panel under the plot. **Use fitted values in
