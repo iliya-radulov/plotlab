@@ -599,7 +599,7 @@ def _apply_axes(
     if x0 is not None and _is_datetime(x0) and spec.plot_type != "histogram":
         locator = mdates.AutoDateLocator()
         ax.xaxis.set_major_locator(locator)
-        ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator))
+        ax.xaxis.set_major_formatter(date_formatter(locator))
 
     for axis, log in (("x", spec.xlog), ("y", spec.ylog)):
         if not log:
@@ -619,6 +619,7 @@ def _apply_axes(
         ax.set_xlim(*spec.xlim)
     if any(v is not None for v in spec.ylim):
         ax.set_ylim(*spec.ylim)
+    ax.set_axisbelow(True)  # grid lines behind the data (and hidden by heatmap cells)
     ax.grid(spec.grid)
     if spec.legend and ax.get_legend_handles_labels()[0]:
         ax.legend()
@@ -673,6 +674,22 @@ def _downsample_curve(c: Curve, n_out: int) -> Curve:
 
 
 # ---------------------------------------------------------------- helpers
+
+
+def date_formatter(locator) -> mdates.ConciseDateFormatter:
+    """Concise date labels, but ticks closer than an hour always show the full time.
+
+    Matplotlib's default writes second ticks as ``41``, ``42`` (and ``40.9`` below one
+    second), which is ambiguous on short ranges; here they read ``09:00:41`` and
+    ``09:00:40.9``, with the date in the offset text at the end of the axis.
+    """
+    # levels: years, months, days, hours, minutes, seconds (incl. fractions)
+    return mdates.ConciseDateFormatter(
+        locator,
+        formats=["%Y", "%b", "%d", "%H:%M", "%H:%M", "%H:%M:%S.%f"],
+        zero_formats=["", "%Y", "%b", "%b-%d", "%H:%M", "%H:%M:%S.%f"],
+        offset_formats=["", "%Y", "%Y-%b", "%Y-%b-%d", "%Y-%b-%d", "%Y-%b-%d"],
+    )
 
 
 def _values(s: pd.Series) -> np.ndarray:

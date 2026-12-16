@@ -400,3 +400,39 @@ def test_scattered_area_with_a_hole_leaves_the_hole_empty():
     mesh = [c for c in fig.axes[0].collections if isinstance(c, TriMesh)]
     assert mesh and r.warnings == []
     assert any("across gaps left empty" in n for n in r.notes)
+
+
+# ---------------------------------------------------------------- grid and date ticks (3.0 fixes)
+
+
+@pytest.mark.parametrize("kind", ["heatmap", "contour"])
+def test_grid_is_behind_heatmap_and_contour(kind):
+    fig = Figure()
+    render(fig, _regular(), PlotSpec(kind, "x", ("y",), z="z", grid=True))
+    ax = fig.axes[0]
+    assert ax.get_axisbelow() is True
+    fig.canvas.draw()  # axis zorder is set from axisbelow at draw time
+    assert all(c.get_zorder() > ax.xaxis.get_zorder() for c in ax.collections)
+
+
+@pytest.mark.parametrize(
+    "seconds, expected",
+    [
+        (0.5, "09:00:41.0"),
+        (5, "09:00:42"),
+        (30, "09:00:45"),
+        (120, "09:01:15"),
+        (300, "09:02"),
+    ],
+)
+def test_short_date_ranges_show_full_times(seconds, expected):
+    t = pd.Timestamp("2020-01-01 09:00:41") + pd.to_timedelta(np.linspace(0, seconds, 50), "s")
+    df = pd.DataFrame({"t": t, "v": np.arange(50.0)})
+    fig = Figure(figsize=(8, 4))
+    render(fig, df, PlotSpec("line", "t", ("v",)))
+    fig.canvas.draw()
+    ax = fig.axes[0]
+    labels = [lbl.get_text() for lbl in ax.get_xticklabels()]
+    assert expected in labels
+    assert all(":" in lbl for lbl in labels)  # never a bare "41" or "40.9"
+    assert ax.xaxis.get_major_formatter().get_offset() == "2020-Jan-01"
