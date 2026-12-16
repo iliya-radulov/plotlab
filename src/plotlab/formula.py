@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import io
 import keyword
+import math
 import re
 import tokenize
 from dataclasses import dataclass, field
@@ -205,13 +206,22 @@ def parse(text: str, mode: str = "latex", names=()) -> Formula:
     text = (text or "").strip()
     if not text:
         raise FormulaError("Type a formula.")
-    if mode == "latex":
-        target, expr = _parse_latex(*_mark_known_names(text, names))
-    elif mode == "text":
-        target, expr = _parse_text(text)
-    else:
+    if len(text) > MAX_LENGTH:
+        raise FormulaError(
+            f"The formula is too long ({len(text)} characters; at most {MAX_LENGTH})."
+        )
+    if mode not in ("latex", "text"):
         raise FormulaError(f"Unknown formula mode {mode!r}.")
-    expr = _check_tree(expr)
+    try:
+        if mode == "latex":
+            target, expr = _parse_latex(*_mark_known_names(text, names))
+        else:
+            target, expr = _parse_text(text)
+        expr = _check_tree(expr)
+    except RecursionError:  # e.g. hundreds of terms in a row
+        raise FormulaError(
+            "The formula is too deeply nested (too many terms or brackets in a row)."
+        ) from None
     names = []
     for s in sorted(expr.free_symbols, key=lambda s: _first_index(text, s.name)):
         if not is_valid_name(s.name):
@@ -314,9 +324,11 @@ def _parse_latex(text: str, plain: dict[str, str] | None = None) -> tuple[str | 
         )
     if text2.count("=") > 1:
         raise FormulaError("Use at most one '=' (for example y = A x + b).")
+    for m in re.finditer(r"\d+(?:\.\d*)?", text):
+        _check_digits(m.group(0))
 
     try:
-        parsed = parse_latex(text2)
+        parsed = parse_latex(text2)  # builds the tree without evaluating it
     except LaTeXParsingError as e:
         raise FormulaError(f"Could not parse the LaTeX: {_first_line(e)}") from None
     except Exception as e:  # noqa: BLE001 - the ANTLR runtime raises various types
@@ -354,6 +366,7 @@ def _parse_latex(text: str, plain: dict[str, str] | None = None) -> tuple[str | 
 
     if isinstance(parsed, bool | sp.logic.boolalg.BooleanAtom):
         raise FormulaError("Use at most one '=' (for example y = A x + b).")
+    check_sizes(parsed)  # before fix(), which lets SymPy evaluate constant parts
     parsed = fix(parsed)
     return _split_target(parsed)
 
@@ -413,8 +426,9 @@ def check_text(text: str) -> tuple[str | None, str]:
             if keyword.iskeyword(s) or not _NAME.match(s):
                 raise FormulaError(f"{s!r} is not allowed in a formula.")
         elif kind == tokenize.NUMBER:
-            if re.search(r"[jJ]$", s) or s.lower().startswith(("0x", "0o", "0b")):
+            if re.search(r"[jJ]$", s) or s.lower().startswith(("0x", "0o", "0b")) or "_" in s:
                 raise FormulaError(f"The number {s!r} is not allowed.")
+            _check_number_token(s)
         elif kind == tokenize.OP:
             if s not in _ALLOWED_OPS:
                 raise FormulaError(f"{s!r} is not allowed in a formula.")
@@ -450,20 +464,137 @@ def _parse_text(text: str) -> tuple[str | None, sp.Expr]:
         "Integer": sp.Integer,
         "Float": sp.Float,
         "Rational": sp.Rational,
+        # used by parse_expr(evaluate=False) for the operators
+        "Add": sp.Add,
+        "Mul": sp.Mul,
+        "Pow": sp.Pow,
     }
     local_dict = dict(FUNCTIONS)
     local_dict.update(CONSTANTS)
     try:
-        expr = parse_expr(
-            rhs,
-            local_dict=local_dict,
-            global_dict=global_dict,
-            transformations=standard_transformations,
-            evaluate=True,
-        )
+        # first without evaluating anything, to check the sizes; then for real
+        for evaluate in (False, True):
+            expr = parse_expr(
+                rhs,
+                local_dict=local_dict,
+                global_dict=global_dict,
+                transformations=standard_transformations,
+                evaluate=evaluate,
+            )
+            if not evaluate:
+                check_sizes(expr)
+    except FormulaError:
+        raise
     except (SyntaxError, TypeError, ValueError, NameError, AttributeError) as e:
         raise FormulaError(f"Could not parse the formula: {_first_line(e)}") from None
     return target, expr
+
+
+# ---------------------------------------------------------------- size limits
+#
+# SymPy works with exact integers, so 9**9**9**9 or 10**10**10 would be computed
+# digit by digit and never finish, and 1e999999 hangs while it is read. These checks
+# run on the text and on the unevaluated tree, before SymPy evaluates anything.
+
+MAX_LENGTH = 2000  # characters
+MAX_DIGITS = 15  # in a number literal
+MAX_EXP10 = 300  # |exponent| of a literal such as 1e300
+MAX_POWER = 1000  # |constant exponent| in a power
+MAX_POW_NESTING = 2  # powers inside exponents: x^(a^(b^c)) is the most
+MAX_CONSTANT_LOG10 = 1000  # a constant power may be at most about 1e1000
+TOO_LARGE = "Number or exponent too large"
+
+
+def _check_digits(digits: str) -> None:
+    significant = digits.replace(".", "").lstrip("0")
+    if len(significant) > MAX_DIGITS:
+        raise FormulaError(f"{TOO_LARGE}: {digits[:20]}… has more than {MAX_DIGITS} digits.")
+
+
+def _check_number_token(s: str) -> None:
+    """A Python number literal such as 12, 1.5, .5, 1e-3, 6.02E23."""
+    mantissa, _, exponent = s.lower().partition("e")
+    _check_digits(mantissa)
+    if exponent:
+        try:
+            e = int(exponent)
+        except ValueError:
+            raise FormulaError(f"The number {s!r} is not allowed.") from None
+        if abs(e) > MAX_EXP10:
+            raise FormulaError(f"{TOO_LARGE}: {s} (the exponent may be at most ±{MAX_EXP10}).")
+
+
+def check_sizes(expr) -> None:
+    """Refuse huge literals and powers in an unevaluated SymPy tree (FormulaError)."""
+    _walk_sizes(expr, 0)
+
+
+def _walk_sizes(e, depth: int) -> None:
+    if isinstance(e, sp.Rational):  # Integer too
+        if max(abs(e.p), abs(e.q)).bit_length() * LOG10_2 > MAX_DIGITS + 1:
+            raise FormulaError(f"{TOO_LARGE}: a number has more than {MAX_DIGITS} digits.")
+        return
+    if isinstance(e, sp.Float):
+        if abs(_float_log10(e)) > MAX_EXP10 + 1:
+            raise FormulaError(f"{TOO_LARGE}: the exponent may be at most ±{MAX_EXP10}.")
+        return
+    if isinstance(e, sp.Pow):
+        if depth > MAX_POW_NESTING:
+            raise FormulaError(f"{TOO_LARGE}: too many powers inside exponents.")
+        base, exponent = e.args
+        _walk_sizes(base, depth)
+        _walk_sizes(exponent, depth + 1)
+        if not exponent.free_symbols and _log10_bound(exponent) > np.log10(MAX_POWER) + 1e-9:
+            raise FormulaError(f"{TOO_LARGE}: an exponent is larger than {MAX_POWER}.")
+        if not e.free_symbols and _log10_bound(e) > MAX_CONSTANT_LOG10 + 1e-9:
+            raise FormulaError(f"{TOO_LARGE}: a power is larger than 10^{MAX_CONSTANT_LOG10}.")
+        return
+    for a in getattr(e, "args", ()):
+        if isinstance(a, sp.Basic):
+            _walk_sizes(a, depth)
+    if isinstance(e, sp.Mul | sp.Add):  # e.g. 10^999 * 10^999 * x
+        constant = [a for a in e.args if not a.free_symbols]
+        if len(constant) > 1 and _log10_bound(e.func(*constant, evaluate=False)) > (
+            MAX_CONSTANT_LOG10 + 1e-9
+        ):
+            raise FormulaError(f"{TOO_LARGE}: a constant is larger than 10^{MAX_CONSTANT_LOG10}.")
+
+
+LOG10_2 = float(np.log10(2.0))
+
+
+def _float_log10(f: sp.Float) -> float:
+    sign, man, exp, bc = f._mpf_
+    return 0.0 if not man else (exp + bc) * LOG10_2
+
+
+def _log10_bound(e) -> float:
+    """About log10 of |e| for a constant tree, without computing e (inf = too large)."""
+    if isinstance(e, sp.Rational):
+        return math.log10(abs(e.p)) - math.log10(e.q) if e.p else -np.inf
+    if isinstance(e, sp.Float):
+        return _float_log10(e)
+    if isinstance(e, sp.NumberSymbol):
+        return 0.5
+    if isinstance(e, sp.Add):
+        return max((_log10_bound(a) for a in e.args), default=0.0) + np.log10(len(e.args))
+    if isinstance(e, sp.Mul):
+        return sum(max(0.0, _log10_bound(a)) for a in e.args)
+    if isinstance(e, sp.Pow):
+        base, exponent = e.args
+        if _log10_bound(exponent) > np.log10(MAX_POWER) + 1e-9:
+            return np.inf
+        try:
+            power = abs(complex(exponent.evalf()))  # at most about MAX_POWER: safe
+        except (TypeError, ValueError):
+            return np.inf
+        return power * max(0.0, _log10_bound(base))
+    if isinstance(e, sp.exp):
+        la = _log10_bound(e.args[0])
+        return np.inf if la > 300 else 10.0**la * 0.4343
+    if e.args:  # sin, log, sqrt, ... : not larger than their argument for our purpose
+        return max(max(0.0, _log10_bound(a)) for a in e.args if isinstance(a, sp.Basic))
+    return 0.0
 
 
 # ---------------------------------------------------------------- tree check

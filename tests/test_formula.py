@@ -299,3 +299,98 @@ def test_known_aliases_need_no_braces():
     f = parse(r"other = \frac{Tc}{x} + \omega", names=["x", "Tc", "other"])
     assert f.target == "other" and f.names == ("Tc", "x", "omega")
     assert set(parse("Tc").names) == {"T", "c"}  # not a known name: plain LaTeX
+
+
+# ---------------------------------------------------------------- limits against huge numbers
+
+_TIMED = """
+import sys, time
+from plotlab.formula import FormulaError, parse
+start = time.perf_counter()
+try:
+    parse(sys.argv[1], sys.argv[2])
+    outcome = "parsed"
+except FormulaError as e:
+    outcome = "FormulaError: " + str(e)
+print(f"{time.perf_counter() - start:.3f}")
+print(outcome)
+"""
+
+
+@pytest.mark.parametrize(
+    "text, mode",
+    [
+        ("9**9**9**9", "text"),
+        ("10**10**10", "text"),
+        ("1e999999", "text"),
+        (r"9^{9^{9^{9}}}", "latex"),
+        (r"10^{10^{10}}", "latex"),
+    ],
+)
+def test_huge_numbers_fail_fast(text, mode):
+    """Each must give FormulaError in under 1 s. The parse runs in a child process
+    with a hard timeout, so a regression fails instead of hanging the test run."""
+    import subprocess
+    import sys
+
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", _TIMED, text, mode],
+            capture_output=True,
+            text=True,
+            timeout=30,  # includes starting Python and importing SymPy
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"parse({text!r}) did not finish within 30 s")
+    assert done.returncode == 0, done.stderr
+    seconds, outcome = done.stdout.strip().splitlines()
+    assert outcome.startswith("FormulaError: Number or exponent too large"), outcome
+    assert float(seconds) < 1.0
+
+
+@pytest.mark.parametrize(
+    "text, mode",
+    [
+        ("2**1001", "text"),
+        ("x**(10**10)", "text"),
+        ("x**(y**(z**(w**v)))", "text"),  # powers nested more than twice in exponents
+        ("(9**1000)**1000", "text"),
+        ("10**999 * 10**999 * x", "text"),
+        ("1234567890123456", "text"),  # 16 digits
+        ("0.0000012345678901234567", "text"),
+        ("1e301", "text"),
+        ("1e-301", "text"),
+        (r"2^{1001} x", "latex"),
+        (r"x^{y^{z^{w^{v}}}}", "latex"),
+        (r"12345678901234567 x", "latex"),
+        (r"\frac{1}{2}^{1001}", "latex"),
+    ],
+)
+def test_size_limits(text, mode):
+    with pytest.raises(FormulaError, match="Number or exponent too large"):
+        parse(text, mode)
+
+
+@pytest.mark.parametrize(
+    "text, mode",
+    [
+        ("2**1000", "text"),
+        ("x**(y**(z**w))", "text"),
+        ("123456789012345 * x", "text"),  # 15 digits
+        ("1e300 + 1e-300", "text"),
+        ("6.02e23 * x", "text"),
+        ("(1/2)**1000", "text"),
+        (r"2^{1000} x", "latex"),
+        (r"x^{-1000}", "latex"),
+    ],
+)
+def test_limits_allow_ordinary_large_values(text, mode):
+    parse(text, mode)
+
+
+def test_length_limit():
+    with pytest.raises(FormulaError, match="too long .2001 characters; at most 2000"):
+        parse("x" + "+x" * 1000, "text")
+    parse("x" * 1999, "text")  # a (silly) 1999-character name is fine
+    with pytest.raises(FormulaError, match="too deeply nested"):  # not a RecursionError
+        parse("x" + "+x" * 900, "text")

@@ -74,6 +74,11 @@ empty builtins.
   (then only `x` and parameters may be used). "Add as column" adds a column with
   a name and optional unit; it is listed in `meta.derived_columns`, can be used
   for X/Y/color/error, and is made again when the import settings change.
+* **Limits.** At most 2000 characters; number literals with at most 15 digits
+  and an exponent within ±300; constant exponents up to 1000 in absolute value,
+  constants up to about 10^1000, and at most two powers nested inside an
+  exponent. Otherwise: "Number or exponent too large" (checked before SymPy
+  computes anything, so `9**9**9**9` cannot hang the app).
 * **Bad values.** Division by zero gives NaN and the count is shown; so do
   undefined values (log of a negative number). Complex results are refused.
 
