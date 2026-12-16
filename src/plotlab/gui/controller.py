@@ -78,26 +78,38 @@ class PlotController:
     def is_text(self) -> bool:
         return self.path is not None and _is_text_format(self.path)
 
-    def open(self, path: str | Path) -> OpenResult:
-        """Load a file. On error the previous file stays open and LoadError is raised."""
+    def open(
+        self,
+        path: str | Path,
+        options: ImportOptions | None = None,
+        hidden: tuple[str, ...] | None = None,
+    ) -> OpenResult:
+        """Load a file. On error the previous file stays open and LoadError is raised.
+
+        ``options`` / ``hidden`` (from a session) replace the preset and detection.
+        """
         path = Path(path)
         detected = report = None
-        options = None
         preset = None
         if _is_text_format(path):
-            if self.presets is not None:
+            if self.presets is not None and options is None:
                 preset = self.presets.match(path)
             try:
                 detected, report = detect_options(path)
             except LoadError:
-                if preset is None:
+                if preset is None and options is None:
                     raise
-            options = preset.options if preset else detected
+            if options is None:
+                options = preset.options if preset else detected
+        else:
+            options = None
         loaded = load_file(path, options)
         self.path, self.loaded, self.options = path, loaded, options
         self.detected, self.report = detected, report
         self.preset_name = preset.name if preset else None
         self.hidden = preset.hidden_columns if preset else ()
+        if hidden is not None:
+            self.hidden = tuple(hidden)
         self.formula.forget_file()
         self.fit.clear_range()
         # a new file: new mapping and labels; plot type, grid and legend stay

@@ -13,6 +13,7 @@ from pathlib import Path
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
 from PySide6.QtCore import QStandardPaths, Qt, QTimer
+from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -37,10 +38,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from plotlab import export as ex
+from plotlab import session as sess
 from plotlab.gui.controller import PREVIEW_ROWS, PlotController
+from plotlab.gui.export_dialogs import CsvExportDialog, FigureExportDialog
 from plotlab.gui.fit_panel import FitPanel
 from plotlab.gui.formula_panel import FormulaPanel
 from plotlab.gui.import_dialog import ImportDialog, header_labels
+from plotlab.gui.settings import AppSettings
 from plotlab.gui.table_model import DataFrameModel
 from plotlab.loaders import LoadError, PresetStore
 from plotlab.plotting import DOWNSAMPLED_TYPES, ERRORBAR_TYPES, PLOT_TYPES, XYZ_TYPES
@@ -56,19 +61,25 @@ def default_preset_store() -> PresetStore:
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, controller: PlotController | None = None):
+    def __init__(
+        self, controller: PlotController | None = None, settings: AppSettings | None = None
+    ):
         super().__init__()
         self.ctl = controller or PlotController(default_preset_store())
+        self.settings = settings or AppSettings()
+        self.session_path: Path | None = None
+        self._baseline: str | None = None  # state when last saved / loaded / opened
         self.setWindowTitle("PlotLab")
         self.resize(1300, 850)
         self.setAcceptDrops(True)
         self._updating = False
-        self._last_dir = str(Path.home())
         self.last_result = None
 
         self._replot_timer = QTimer(self, singleShot=True, interval=80)
         self._replot_timer.timeout.connect(self.replot)
         self._build()
+        self._build_menu()
+        self._restore_layout()
         self._refresh_controls()
         self.statusBar().showMessage("Open a file (button or drag and drop).")
 
@@ -171,12 +182,12 @@ class MainWindow(QMainWindow):
         self.model = DataFrameModel()
         self.table = QTableView()
         self.table.setModel(self.model)
-        right = QSplitter(Qt.Orientation.Vertical)
+        self.right_splitter = right = QSplitter(Qt.Orientation.Vertical)
         right.addWidget(plot_w)
         right.addWidget(self.table)
         right.setSizes([600, 220])
 
-        main = QSplitter()
+        self.main_splitter = main = QSplitter()
         main.addWidget(self.tabs)
         main.addWidget(right)
         main.setStretchFactor(1, 1)
@@ -200,10 +211,349 @@ class MainWindow(QMainWindow):
         for w in (self.xlog, self.ylog, self.grid, self.legend):
             w.toggled.connect(self._on_axes)
 
+    # ------------------------------------------------------------ menu, title, layout
+
+    def _build_menu(self) -> None:
+        m = self.menuBar().addMenu("&File")
+
+        def act(text, slot, shortcut=None):
+            a = QAction(text, self)
+            if shortcut:
+                a.setShortcut(QKeySequence(shortcut))
+            a.triggered.connect(lambda _checked=False: slot())
+            m.addAction(a)
+            return a
+
+        self.act_open = act("Open data file…", self.ask_open, QKeySequence.StandardKey.Open)
+        m.addSeparator()
+        self.act_open_session = act("Open session…", self.ask_open_session, "Ctrl+Shift+O")
+        self.act_save_session = act(
+            "Save session", self.save_session, QKeySequence.StandardKey.Save
+        )
+        self.act_save_session_as = act(
+            "Save session as…", self.save_session_as, QKeySequence.StandardKey.SaveAs
+        )
+        m.addSeparator()
+        self.act_export_plot = act("Export plot (PNG, PDF, SVG)…", self.ask_export_plot, "Ctrl+E")
+        self.act_export_data = act("Export plotted data (CSV)…", self.ask_export_data)
+        self.act_export_fit = act("Export fit report…", self.ask_export_fit)
+        m.addSeparator()
+        self.act_reset = act("Reset settings…", self.ask_reset_settings)
+        m.addSeparator()
+        act("Quit", self.close, QKeySequence.StandardKey.Quit)
+
+    def _restore_layout(self) -> None:
+        geometry = self.settings.get_bytes("window/geometry")
+        if geometry is not None:
+            self.restoreGeometry(geometry)
+        for key, splitter in (
+            ("window/main_splitter", self.main_splitter),
+            ("window/right_splitter", self.right_splitter),
+        ):
+            state = self.settings.get_bytes(key)
+            if state is not None:
+                splitter.restoreState(state)
+
+    def save_layout(self) -> None:
+        self.settings.set_bytes("window/geometry", self.saveGeometry())
+        self.settings.set_bytes("window/main_splitter", self.main_splitter.saveState())
+        self.settings.set_bytes("window/right_splitter", self.right_splitter.saveState())
+        self.settings.sync()
+
+    def is_modified(self) -> bool:
+        if self.ctl.loaded is None:
+            return False
+        return self._baseline != sess.fingerprint(self.ctl)
+
+    def mark_saved(self) -> None:
+        self._baseline = sess.fingerprint(self.ctl) if self.ctl.loaded is not None else None
+        self.update_title()
+
+    def update_title(self) -> None:
+        if self.session_path is not None:
+            name = self.session_path.name
+        elif self.ctl.path is not None:
+            name = self.ctl.path.name
+        else:
+            self.setWindowTitle("PlotLab")
+            return
+        self.setWindowTitle(f"PlotLab: {name}{'*' if self.is_modified() else ''}")
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if not self.maybe_save():
+            event.ignore()
+            return
+        self.save_layout()
+        event.accept()
+
+    def maybe_save(self) -> bool:
+        """Before closing (or loading another session): True = go on."""
+        if not self.is_modified():
+            return True
+        answer = self.ask_save_changes()
+        if answer == "save":
+            return self.save_session()
+        return answer == "discard"
+
+    def ask_save_changes(self) -> str:
+        """ "save", "discard" or "cancel" (tests replace this)."""
+        buttons = (
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel
+        )
+        answer = QMessageBox.question(
+            self,
+            "Unsaved changes",
+            "The session has changes that are not saved. Save them?",
+            buttons,
+            QMessageBox.StandardButton.Save,
+        )
+        return {
+            QMessageBox.StandardButton.Save: "save",
+            QMessageBox.StandardButton.Discard: "discard",
+        }.get(answer, "cancel")
+
+    # ------------------------------------------------------------ sessions
+
+    def ask_open_session(self) -> None:
+        if not self.maybe_save():
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open session",
+            self.settings.folder("session"),
+            f"PlotLab sessions (*{sess.SUFFIX});;All files (*)",
+        )
+        if path:
+            self.open_session(path)
+
+    def open_session(self, path: str | Path) -> bool:
+        path = Path(path)
+        try:
+            state = sess.read_session(path)
+        except sess.SessionError as e:
+            self.show_error("Cannot open the session", str(e))
+            return False
+        self.settings.set_folder("session", path.resolve().parent)
+        data = sess.find_data_file(state, path)
+        if data is None:
+            expected = sess.data_candidates(state, path)
+            where = "\n".join(str(p) for p in expected) or "(no data file in the session)"
+            data = self.ask_for_missing_data(
+                f"The data file of this session was not found. It was looked for at:\n{where}"
+                "\n\nPlease choose the data file.",
+                expected[0].name if expected else "",
+            )
+            if data is None:
+                self.statusBar().showMessage("Session not opened: no data file.", 8000)
+                return False
+        try:
+            restored = sess.apply_session(self.ctl, state, data)
+        except LoadError as e:
+            self.show_error("Cannot open the data file of the session", str(e))
+            return False
+        except Exception as e:  # noqa: BLE001 - a bad session must not close the window
+            self.show_error(
+                "Cannot open the session", f"Unexpected error: {e}\n\n{traceback.format_exc()}"
+            )
+            return False
+        self.session_path = path
+        self.settings.set_folder("data", Path(data).resolve().parent)
+        self.show_empty.blockSignals(True)
+        self.show_empty.setChecked(self.ctl.show_empty)
+        self.show_empty.blockSignals(False)
+        self._refresh_controls()
+        self.formula_panel.load_state()
+        self.fit_panel.refresh()
+        self.replot()
+        self.mark_saved()
+        if restored.warnings:
+            self._set_messages(list(self.ctl.loaded.meta.warnings) + restored.warnings)
+            self.show_warning(
+                "Session opened with changes",
+                "The session was opened, but not everything fitted the data file:\n\n"
+                + "\n".join(f"• {w}" for w in restored.warnings),
+            )
+        self.statusBar().showMessage(f"Session {path.name} opened.", 8000)
+        return True
+
+    def ask_for_missing_data(self, message: str, name: str) -> Path | None:
+        """Tell the user the data file is missing and let them choose it (tests replace this)."""
+        QMessageBox.information(self, "Data file not found", message)
+        path, _ = QFileDialog.getOpenFileName(
+            self, f"Choose the data file ({name})", self.settings.folder("data"), FILE_FILTER
+        )
+        return Path(path) if path else None
+
+    def save_session(self) -> bool:
+        if self.session_path is None:
+            return self.save_session_as()
+        return self.write_session(self.session_path)
+
+    def save_session_as(self, path: str | Path | None = None) -> bool:
+        if self.ctl.loaded is None:
+            self.statusBar().showMessage("Open a data file first.", 6000)
+            return False
+        if path is None:
+            stem = self.ctl.path.name.split(".")[0]
+            path, _ = QFileDialog.getSaveFileName(
+                self,
+                "Save session as",
+                str(Path(self.settings.folder("session")) / f"{stem}{sess.SUFFIX}"),
+                f"PlotLab sessions (*{sess.SUFFIX})",
+            )
+            if not path:
+                return False
+        return self.write_session(Path(path))
+
+    def write_session(self, path: Path) -> bool:
+        try:
+            written = sess.save_session(self.ctl, path)
+        except (OSError, ValueError) as e:
+            self.show_error("Cannot save the session", str(e))
+            return False
+        self.session_path = written
+        self.settings.set_folder("session", written.resolve().parent)
+        self.mark_saved()
+        self.statusBar().showMessage(f"Session saved: {written}", 8000)
+        return True
+
+    # ------------------------------------------------------------ export
+
+    def current_view(self):
+        return [(ax.get_xlim(), ax.get_ylim()) for ax in self.figure.axes]
+
+    def figure_options(self) -> tuple[ex.FigureOptions, str]:
+        d = self.settings.get_json("export/figure")
+        try:
+            options = ex.FigureOptions.from_dict(d)
+            options.check()
+        except (TypeError, ValueError, ex.ExportError):
+            options = ex.FigureOptions()
+        return options, d.get("format", "png")
+
+    def ask_export_plot(self) -> None:
+        if self.ctl.loaded is None:
+            self.statusBar().showMessage("Open a data file first.", 6000)
+            return
+        options, fmt = self.figure_options()
+        dlg = FigureExportDialog(options, fmt, self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        options, fmt = dlg.options(), dlg.fmt()
+        self.settings.set_json("export/figure", {**options.to_dict(), "format": fmt})
+        stem = self.ctl.path.name.split(".")[0]
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export plot",
+            str(Path(self.settings.folder("export")) / f"{stem}.{fmt}"),
+            f"{fmt.upper()} (*.{fmt})",
+        )
+        if path:
+            if not path.lower().endswith(f".{fmt}"):
+                path += f".{fmt}"
+            self.export_plot(path, options)
+
+    def export_plot(self, path: str | Path, options: ex.FigureOptions | None = None) -> bool:
+        try:
+            out = ex.export_figure(self.ctl, path, options, view=self.current_view())
+        except (ex.ExportError, OSError, ValueError) as e:
+            self.show_error("Cannot export the plot", str(e))
+            return False
+        self.settings.set_folder("export", Path(out).resolve().parent)
+        self.statusBar().showMessage(f"Plot exported: {out}", 8000)
+        return True
+
+    def csv_options(self) -> ex.CsvOptions:
+        try:
+            options = ex.CsvOptions.from_dict(self.settings.get_json("export/csv"))
+            options.check()
+        except (TypeError, ValueError, ex.ExportError):
+            options = ex.CsvOptions()
+        return options
+
+    def ask_export_data(self) -> None:
+        if self.ctl.loaded is None:
+            self.statusBar().showMessage("Open a data file first.", 6000)
+            return
+        dlg = CsvExportDialog(self.csv_options(), self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        options = dlg.options()
+        self.settings.set_json("export/csv", options.to_dict())
+        stem = self.ctl.path.name.split(".")[0]
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export plotted data",
+            str(Path(self.settings.folder("export")) / f"{stem}_plotted.csv"),
+            "CSV (*.csv);;Text (*.txt)",
+        )
+        if path:
+            self.export_data(path, options)
+
+    def export_data(self, path: str | Path, options: ex.CsvOptions | None = None) -> bool:
+        try:
+            out = ex.export_csv(self.ctl, path, options)
+        except (ex.ExportError, OSError, ValueError) as e:
+            self.show_error("Cannot export the data", str(e))
+            return False
+        self.settings.set_folder("export", Path(out).resolve().parent)
+        self.statusBar().showMessage(f"Data exported: {out}", 8000)
+        return True
+
+    def ask_export_fit(self) -> None:
+        if self.ctl.fit.current_result() is None:
+            self.show_error("No fit to export", "Fit the formula in the Fit tab first.")
+            return
+        stem = self.ctl.path.name.split(".")[0]
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export fit report",
+            str(Path(self.settings.folder("export")) / f"{stem}_fit.txt"),
+            "Text (*.txt);;CSV (*.csv)",
+        )
+        if path:
+            self.export_fit(path)
+
+    def export_fit(self, path: str | Path) -> bool:
+        try:
+            out = ex.export_fit_report(self.ctl, path)
+        except (ex.ExportError, OSError) as e:
+            self.show_error("Cannot export the fit report", str(e))
+            return False
+        self.settings.set_folder("export", Path(out).resolve().parent)
+        self.statusBar().showMessage(f"Fit report exported: {out}", 8000)
+        return True
+
+    # ------------------------------------------------------------ settings
+
+    def ask_reset_settings(self) -> None:
+        answer = QMessageBox.question(
+            self,
+            "Reset settings",
+            "Forget the remembered folders, export options and window layout?\n"
+            "(Import presets and sessions are not touched.)",
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.reset_settings()
+
+    def reset_settings(self) -> None:
+        self.settings.reset()
+        self.resize(1300, 850)
+        self.main_splitter.setSizes([440, 960])
+        self.right_splitter.setSizes([600, 220])
+        self.statusBar().showMessage("Settings reset.", 8000)
+
+    def show_warning(self, title: str, text: str) -> None:
+        """A non-fatal notice (tests replace this)."""
+        QMessageBox.information(self, title, text)
+
     # ------------------------------------------------------------ files
 
     def ask_open(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Open data file", self._last_dir, FILE_FILTER)
+        folder = self.settings.folder("data")
+        path, _ = QFileDialog.getOpenFileName(self, "Open data file", folder, FILE_FILTER)
         if path:
             self.open_path(path)
 
@@ -218,8 +568,10 @@ class MainWindow(QMainWindow):
                 "Cannot open file", f"Unexpected error: {e}\n\n{traceback.format_exc()}"
             )
             return False
-        self._last_dir = str(Path(path).parent)
+        self.settings.set_folder("data", Path(path).resolve().parent)
+        self.session_path = None  # a new data file starts a new (unsaved) session
         self._after_load(result.warnings)
+        self.mark_saved()
         if result.preset:
             self.statusBar().showMessage(f"Import preset {result.preset!r} applied.", 8000)
         return True
@@ -299,7 +651,6 @@ class MainWindow(QMainWindow):
                 "" if ctl.is_text or not has_file else "Only text files have import settings."
             )
             self.file_label.setText(ctl.describe())
-            self.setWindowTitle(f"PlotLab: {ctl.path.name}" if ctl.path else "PlotLab")
 
             self.plot_type.setCurrentText(spec.plot_type)
             self.x_combo.clear()
@@ -471,6 +822,7 @@ class MainWindow(QMainWindow):
             load_warnings = list(self.ctl.loaded.meta.warnings)
             self._set_messages(load_warnings + result.warnings)
             self.statusBar().showMessage(f"{self.ctl.describe()}. {result.status()}")
+        self.update_title()
 
     def _set_messages(self, msgs: list[str]) -> None:
         seen = list(dict.fromkeys(msgs))

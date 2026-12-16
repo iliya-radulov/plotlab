@@ -1,6 +1,6 @@
 # PlotLab
 
-A small desktop tool for plotting data files. **Status: Phase 3b (formulas and fitting).**
+A small desktop tool for plotting data files. **Status: Phase 4a (sessions, export, settings).**
 
 ## Run the app
 
@@ -119,6 +119,37 @@ LaTeX forms that do **not** work (each gives a clear message):
 | `T_{a b}`, `T_{a+b}` | subscripts may only contain letters and digits |
 | `A(x+1)` | works, but means A times (x+1) (no user functions) |
 
+## Sessions, export and settings (menu "File")
+
+* **Sessions** (`*.plotlab.json`): **Open session…**, **Save session**, **Save
+  session as…**; `plotlab work.plotlab.json` opens one at start. A session stores
+  the data file (absolute path and path relative to the session), the import
+  settings, hidden columns, the plot settings, the formula with its names and
+  parameters, the formula columns as formulas, and the fit settings with the last
+  result. It never contains the data: formula columns and the fit are computed
+  again on opening (with a warning if the fit now gives another R²).
+  * Data file not found (at either path): you are asked to choose it.
+  * File changed: what still fits is restored; the rest is listed in a message.
+  * Broken file or one from a newer PlotLab: a clear error, nothing changes.
+  * The window title shows the session (or data file) name, with `*` for
+    unsaved changes; closing asks to save them.
+* **Export plot (PNG, PDF, SVG)…**: width and height in cm or inch (default 16 x
+  10 cm), DPI (default 300), transparent background. The plot is drawn again at
+  that size with the same content and zoom as in the window.
+* **Export plotted data (CSV)…**: X, the Y columns, error / color / Z columns,
+  formula columns, the formula curve and the fit curve (and residuals if shown),
+  every row, column names with units. Choose the delimiter and decimal separator
+  (default `,` and `.`) and optional `#` comment lines with the source file and
+  the formulas.
+* **Export fit report…**: `.txt` (aligned text) or `.csv`: parameters with values
+  and standard errors (fixed ones marked), R², RMSE, points, range, formula,
+  bounds.
+* **Settings** remembered between runs (QSettings, "PlotLab"): last data, session
+  and export folders, the export dialog values, window size and position, panel
+  sizes. **Reset settings…** forgets them (import presets are kept). Set the
+  environment variable `PLOTLAB_SETTINGS_FILE` to keep them in a file of your
+  choice (the tests do this).
+
 ## Setup
 
 ```bash
@@ -211,11 +242,14 @@ src/plotlab/loaders/   data layer (Phase 1)
 src/plotlab/plotting.py  PlotSpec + one function per plot type (PLOT_TYPES), no Qt
 src/plotlab/formula.py   formula parsing, checks, aliases and evaluation, no Qt
 src/plotlab/fit.py       curve_fit wrapper (FitResult), no Qt
+src/plotlab/session.py   session files (*.plotlab.json), no Qt
+src/plotlab/export.py    figure / CSV / fit report export, no Qt
 src/plotlab/gui/controller.py  all GUI logic (PlotController), no Qt, tested directly
 src/plotlab/gui/formula_controller.py  formula tab logic (FormulaController), no Qt
 src/plotlab/gui/fit_controller.py      fit tab logic (FitController), no Qt
 src/plotlab/gui/       Qt widgets: main_window.py, import_dialog.py, formula_panel.py,
-                       fit_panel.py, table_model.py
+                       fit_panel.py, export_dialogs.py, settings.py (QSettings),
+                       table_model.py
 tests/                 pytest; tests/fixtures/ = 50-row copies of data/ + broken files
                        test_gui_smoke.py runs the real widgets on Qt's offscreen platform
 tests/make_fixtures.py regenerates the fixtures from data/

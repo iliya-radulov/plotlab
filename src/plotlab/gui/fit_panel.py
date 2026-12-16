@@ -168,6 +168,10 @@ class FitPanel(QWidget):
                     cell.setData(Qt.ItemDataRole.UserRole, name)
                     self.params.setItem(i, col, cell)
             self.range_by.setCurrentIndex(self.range_by.findData(ft.range_by))
+            for box, on in ((self.show_fit, ft.show_fit), (self.show_residuals, ft.show_residuals)):
+                box.blockSignals(True)
+                box.setChecked(on)
+                box.blockSignals(False)
             lo, hi = ft.range_text()
             self.xmin.setText(lo)
             self.xmax.setText(hi)

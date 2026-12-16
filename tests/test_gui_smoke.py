@@ -28,6 +28,9 @@ def win(qapp, tmp_path):
     w = MainWindow(PlotController(PresetStore(tmp_path / "presets.json")))
     w.errors = []
     w.show_error = lambda title, text: w.errors.append((title, text))
+    w.notices = []
+    w.show_warning = lambda title, text: w.notices.append((title, text))
+    w.ask_save_changes = lambda: "discard"  # no modal question on close
     yield w
     w.close()
 

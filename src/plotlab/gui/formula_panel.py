@@ -147,6 +147,29 @@ class FormulaPanel(QWidget):
 
     # ------------------------------------------------------------ state -> widgets
 
+    def load_state(self) -> None:
+        """Show the controller's formula and output settings (after a session load)."""
+        fc = self.fc
+        widgets = (self.mode, self.input, self.show_curve, self.curve_on, self.grid_points)
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            mode_label = next(k for k, v in MODES.items() if v == fc.mode)
+            self.mode.setCurrentText(mode_label)
+            self.help.setText(HELP if fc.mode == "latex" else HELP_TEXT)
+            self.input.setText(fc.text)
+            self.show_curve.setChecked(fc.show_curve)
+            grid_label = next(k for k, v in CURVE_ON.items() if v == fc.on_grid)
+            self.curve_on.setCurrentText(grid_label)
+            self.grid_points.setValue(fc.grid_points)
+            self.grid_points.setEnabled(fc.on_grid)
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+        self._parse_timer.stop()
+        self._param_rows = {None: None}  # forces a rebuild of the rows with the loaded values
+        self.refresh()
+
     def refresh(self) -> None:
         """After a new file or a new X/Y mapping: aliases, parse again, parameters."""
         self.fc.refresh()

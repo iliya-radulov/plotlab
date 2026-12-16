@@ -18,7 +18,10 @@ def main(argv: list[str] | None = None) -> int:
     win = MainWindow()
     win.show()
     if len(argv) > 1:
-        win.open_path(argv[1])
+        if argv[1].endswith(".plotlab.json"):
+            win.open_session(argv[1])
+        else:
+            win.open_path(argv[1])
     return app.exec()
 
 

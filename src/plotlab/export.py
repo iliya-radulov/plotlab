@@ -1,0 +1,287 @@
+"""Export the plot (PNG, PDF, SVG), the plotted data (CSV) and the fit report (no Qt)."""
+
+from __future__ import annotations
+
+import csv
+import io
+import math
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import pandas as pd
+from matplotlib.figure import Figure
+
+from plotlab.formula import FormulaError
+from plotlab.plotting import NO_X_TYPES, XYZ_TYPES
+
+if TYPE_CHECKING:
+    from plotlab.gui.controller import PlotController
+
+CM_PER_INCH = 2.54
+FIGURE_FORMATS = ("png", "pdf", "svg")
+
+
+class ExportError(Exception):
+    """An export that cannot be done. The message is meant for the user."""
+
+
+# ---------------------------------------------------------------- figure
+
+
+@dataclass
+class FigureOptions:
+    width: float = 16.0
+    height: float = 10.0
+    unit: str = "cm"  # "cm" or "in"
+    dpi: int = 300
+    transparent: bool = False
+
+    def inches(self) -> tuple[float, float]:
+        f = 1 / CM_PER_INCH if self.unit == "cm" else 1.0
+        return self.width * f, self.height * f
+
+    def pixels(self) -> tuple[int, int]:
+        """Size of a PNG: inches x dpi, rounded to whole pixels."""
+        w, h = self.inches()
+        return round(w * self.dpi), round(h * self.dpi)
+
+    def check(self) -> None:
+        if self.unit not in ("cm", "in"):
+            raise ExportError(f"Unknown unit {self.unit!r}; use cm or in.")
+        if not (0 < self.width <= 200 and 0 < self.height <= 200):
+            raise ExportError("Width and height must be above 0 and at most 200.")
+        if not 10 <= self.dpi <= 2400:
+            raise ExportError("DPI must be between 10 and 2400.")
+        w, h = self.pixels()
+        if w * h > 25e7:
+            raise ExportError(f"{w} x {h} pixels is too large; lower the size or the DPI.")
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> FigureOptions:
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in d.items() if k in known})
+
+
+def export_figure_object(
+    ctl: PlotController,
+    options: FigureOptions,
+    view: list[tuple[tuple[float, float], tuple[float, float]]] | None = None,
+) -> Figure:
+    """The plot drawn on a new figure of the export size, with the window's view."""
+    if ctl.loaded is None:
+        raise ExportError("There is no plot to export; open a file first.")
+    w_px, h_px = options.pixels()
+    # whole pixels, so the PNG has exactly the size asked for
+    fig = Figure(figsize=(w_px / options.dpi, h_px / options.dpi), layout="constrained")
+    ctl.render(fig)
+    if view and len(view) == len(fig.axes):
+        for ax, (xlim, ylim) in zip(fig.axes, view, strict=True):
+            ax.set_xlim(xlim)
+            ax.set_ylim(ylim)
+    return fig
+
+
+def export_figure(
+    ctl: PlotController,
+    path: str | Path,
+    options: FigureOptions | None = None,
+    view: list[tuple[tuple[float, float], tuple[float, float]]] | None = None,
+) -> Path:
+    """Draw the plot again at the requested size and save it; the format comes from
+    the file ending (.png, .pdf, .svg). ``view`` gives the (xlim, ylim) of each axes of
+    the window's figure, so a zoomed view is exported as shown."""
+    options = options or FigureOptions()
+    options.check()
+    path = Path(path)
+    fmt = path.suffix.lower().lstrip(".")
+    if fmt not in FIGURE_FORMATS:
+        raise ExportError(f"Unknown figure format {path.suffix!r}; use .png, .pdf or .svg.")
+    fig = export_figure_object(ctl, options, view)
+    fig.savefig(
+        path,
+        format=fmt,
+        dpi=options.dpi,
+        transparent=options.transparent,
+        facecolor="none" if options.transparent else "white",
+    )
+    return path
+
+
+# ---------------------------------------------------------------- data
+
+
+@dataclass
+class CsvOptions:
+    delimiter: str = ","
+    decimal: str = "."
+    comment_header: bool = True
+
+    def check(self) -> None:
+        if self.delimiter not in (",", ";", "\t", " "):
+            raise ExportError("The delimiter must be comma, semicolon, tab or space.")
+        if self.decimal not in (".", ","):
+            raise ExportError("The decimal separator must be '.' or ','.")
+        if self.delimiter == self.decimal:
+            raise ExportError("The delimiter and the decimal separator must differ.")
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> CsvOptions:
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in d.items() if k in known})
+
+
+def plotted_data(ctl: PlotController) -> pd.DataFrame:
+    """The columns of the current plot, every row (display thinning is not applied).
+
+    X, the Y columns, color/Z and error columns, formula columns, the formula curve
+    (evaluated on every row) and the fit curve (NaN outside the fit range). Column
+    names carry units where known.
+    """
+    if ctl.loaded is None:
+        raise ExportError("There is no data to export; open a file first.")
+    df = ctl.loaded.data
+    spec = ctl.effective_spec()
+    out: dict[str, Any] = {}
+
+    def add(name: str, values) -> None:
+        key, k = name, 2
+        while key in out:
+            key, k = f"{name} ({k})", k + 1
+        out[key] = values
+
+    if spec.plot_type not in NO_X_TYPES:
+        if spec.x is None:
+            add("Row", np.arange(1, len(df) + 1))
+        else:
+            add(ctl.label(spec.x), _plain(df[spec.x]))
+    ys = spec.ys[:1] if spec.plot_type in XYZ_TYPES or spec.plot_type in NO_X_TYPES else spec.ys
+    for col in (*ys, spec.z, spec.color_by, spec.xerr, spec.yerr):
+        if col is not None and ctl.label(col) not in out:
+            add(ctl.label(col), _plain(df[col]))
+    for c in ctl.formula.columns_made:
+        if c.name in df.columns and ctl.label(c.name) not in out:
+            add(ctl.label(c.name), _plain(df[c.name]))
+    fc = ctl.formula
+    if fc.show_curve and fc.parsed is not None:
+        try:
+            add(f"Formula: {fc.text}", fc.evaluate_rows())
+        except FormulaError:
+            pass
+    r = ctl.fit.current_result()
+    if r is not None and ctl.fit.show_fit:
+        add(f"Fit: {ctl.label(ctl.fit.target)}", r.y_fit)
+        if ctl.fit.show_residuals:
+            add("Fit residual", r.residuals)
+    return pd.DataFrame(out)
+
+
+def export_csv(ctl: PlotController, path: str | Path, options: CsvOptions | None = None) -> Path:
+    options = options or CsvOptions()
+    options.check()
+    table = plotted_data(ctl)
+    path = Path(path)
+    buf = io.StringIO()
+    if options.comment_header:
+        for line in _comment_lines(ctl):
+            buf.write(f"# {line}\n")
+    table.to_csv(
+        buf,
+        sep=options.delimiter,
+        decimal=options.decimal,
+        index=False,
+        quoting=csv.QUOTE_MINIMAL,
+    )
+    path.write_text(buf.getvalue(), encoding="utf-8")
+    return path
+
+
+def _plain(s: pd.Series):
+    """Zoned times as UTC without zone (the axis shows them like that)."""
+    if isinstance(s.dtype, pd.DatetimeTZDtype):
+        return s.dt.tz_convert("UTC").dt.tz_localize(None).to_numpy()
+    return s.to_numpy()
+
+
+def _comment_lines(ctl: PlotController) -> list[str]:
+    lines = [f"PlotLab export of {ctl.path}"]
+    fc = ctl.formula
+    if fc.text.strip() and fc.show_curve:
+        lines.append(f"Formula ({fc.mode}): {fc.text}")
+    for c in fc.columns_made:
+        lines.append(f"Column {c.name!r} = {c.text}  with {_params(c.params)}")
+    r = ctl.fit.current_result()
+    if r is not None and ctl.fit.show_fit:
+        lines.append(
+            f"Fit of {ctl.fit.target}: {fc.text}; R2 = {r.r_squared:.6g}, RMSE = {r.rmse:.6g}"
+        )
+    return lines
+
+
+def _params(params: dict[str, float]) -> str:
+    return ", ".join(f"{k} = {v:.8g}" for k, v in params.items()) or "no parameters"
+
+
+# ---------------------------------------------------------------- fit report
+
+
+def fit_report_rows(ctl: PlotController) -> list[list[str]]:
+    """The fit report as rows: parameters, then statistics, then the setup."""
+    ft = ctl.fit
+    r = ft.current_result()
+    if r is None:
+        raise ExportError("There is no fit result for this formula; press Fit first.")
+    rows = [["parameter", "value", "standard error", "fitted"]]
+    for name, value in r.values.items():
+        err = r.stderr.get(name)
+        rows.append(
+            [
+                name,
+                f"{value:.10g}",
+                "" if err is None or not math.isfinite(err) else f"{err:.6g}",
+                "yes" if name in r.fitted else "no (fixed)",
+            ]
+        )
+    lo, hi = ft.range_text()
+    by = "rows" if ft.range_by == "rows" else "X"
+    rows += [
+        [],
+        ["R2", f"{r.r_squared:.10g}"],
+        ["RMSE", f"{r.rmse:.10g}"],
+        ["points", str(r.n_points)],
+        [f"range ({by})", lo or "start", hi or "end"],
+        [],
+        ["formula", ctl.formula.text],
+        ["fitted column", str(ft.target)],
+        ["X column", str(ctl.spec.x or "row number")],
+        ["data file", str(ctl.path)],
+    ]
+    for name, (b_lo, b_hi) in sorted(ft.bounds.items()):
+        if name in r.fitted and (math.isfinite(b_lo) or math.isfinite(b_hi)):
+            rows.append([f"bounds of {name}", f"{b_lo:g}", f"{b_hi:g}"])
+    rows += [["note", w] for w in r.warnings]
+    return rows
+
+
+def export_fit_report(ctl: PlotController, path: str | Path) -> Path:
+    """``.csv``: comma-separated rows; anything else: aligned plain text."""
+    rows = fit_report_rows(ctl)
+    path = Path(path)
+    if path.suffix.lower() == ".csv":
+        buf = io.StringIO()
+        csv.writer(buf, lineterminator="\n").writerows(rows)
+        path.write_text(buf.getvalue(), encoding="utf-8")
+        return path
+    width = max(len(r[0]) for r in rows if r)
+    lines = ["PlotLab fit report", ""]
+    for r in rows:
+        lines.append("" if not r else f"{r[0]:<{width}}  " + "  ".join(r[1:]))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
