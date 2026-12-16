@@ -220,3 +220,30 @@ def test_menu_entries_exist(win):
         "Reset settings…",
     ):
         assert text in names
+
+
+def test_damaged_session_ends_in_the_error_dialog(win, data, tmp_path, monkeypatch):
+    assert win.open_path(data)
+    assert win.save_session_as(tmp_path / "ok")
+    state = json.loads((tmp_path / "ok.plotlab.json").read_text())
+    state["formula"]["parameters"] = [{"name": "A", "value": 10**400, "min": 0, "max": 1}]
+    bad = tmp_path / "bad.plotlab.json"
+    bad.write_text(json.dumps(state))
+    assert not win.open_session(bad)
+    assert "/formula/parameters/0/value" in win.errors[-1][1]
+
+    # anything unexpected still ends in the dialog, and the window keeps working
+    from plotlab import session as sess
+
+    def explode(*args):
+        raise OverflowError("something nobody expected")
+
+    monkeypatch.setattr(sess, "apply_session", explode)
+    assert not win.open_session(tmp_path / "ok.plotlab.json")
+    assert win.errors[-1] == (
+        "Cannot open the session",
+        "Unexpected problem: something nobody expected",
+    )
+    assert "Traceback" not in win.errors[-1][1]
+    win.replot()
+    assert win.ctl.loaded is not None

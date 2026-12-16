@@ -125,3 +125,28 @@ cd ~/Documents/plotlab
 2. Should "Export plotted data" offer the dense-grid formula curve as a second file?
 3. Is UTC without zone right for time columns in the CSV, or do you want the zone
    written (`+00:00`)?
+
+## Addendum: damaged session files (commit "Session: validate damaged files")
+* `read_session` checks every value against a schema (`session.validate`): text only
+  where text belongs (names up to 200 characters, formula up to 2000, labels up to
+  1000, paths up to 4096), finite numbers with |x| <= 1e300 (JSON `NaN`, `Infinity`,
+  `1e400`, `10**400` are refused), whole numbers within bounds (grid points 2..100000,
+  contour levels 1..1000, rows up to 1e9), true/false for switches, list sizes capped
+  (10000 columns, 200 parameters, 200 formula columns), fit range dates must parse.
+  Files over 20 MB and absurdly nested JSON are refused. Any problem is a
+  `SessionError` that names the JSON path, e.g. "bad.plotlab.json is damaged at
+  /formula/parameters/0/value: number too large or not finite. Nothing was changed."
+  Unknown keys are ignored.
+* `apply_session` restores the parts one by one (formula columns, plot settings,
+  formula, fit). A part that fails is left at its defaults, with a warning; the
+  others are still restored. Saved import settings that fail (also invalid ones such
+  as an unknown encoding) fall back to detection with a warning.
+* The window catches anything left: the normal error dialog with a one-line message
+  (the traceback goes to the log), and the window shows the controller's state.
+* Tests (`tests/test_session_damaged.py`, 133 + 1 GUI test): every one of the 115
+  places in a saved session (objects, lists and values) is replaced by each of None,
+  -1, 10**400, [1, 2], {"a": 1}, a 100000-character text and a code string; only
+  SessionError or warnings come out, each case under 2 seconds (805 cases in about 2
+  seconds in total). Plus the examples from the request with their JSON paths, NaN
+  literals, deep nesting, an oversized file, a part that fails while applied, and an
+  unknown encoding.

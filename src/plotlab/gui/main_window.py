@@ -6,6 +6,7 @@ shortly after. Errors are shown in the window; they never close it.
 
 from __future__ import annotations
 
+import logging
 import math
 import traceback
 from pathlib import Path
@@ -50,6 +51,7 @@ from plotlab.gui.table_model import DataFrameModel
 from plotlab.loaders import LoadError, PresetStore
 from plotlab.plotting import DOWNSAMPLED_TYPES, ERRORBAR_TYPES, PLOT_TYPES, XYZ_TYPES
 
+log = logging.getLogger(__name__)
 ROW_NUMBER = "(row number)"
 NONE = "(none)"
 FILE_FILTER = "Data files (*.csv *.CSV *.tsv *.txt *.dat *.xy *.parquet *.pq);;All files (*)"
@@ -329,7 +331,19 @@ class MainWindow(QMainWindow):
             self.open_session(path)
 
     def open_session(self, path: str | Path) -> bool:
-        path = Path(path)
+        """Open a session; every problem ends in an error message, never in a crash."""
+        try:
+            return self._open_session(Path(path))
+        except Exception as e:  # noqa: BLE001 - a bad session must not close the window
+            log.exception("Opening the session %s failed", path)
+            self.show_error("Cannot open the session", f"Unexpected problem: {e}")
+            try:
+                self._show_controller_state()
+            except Exception:  # noqa: BLE001
+                log.exception("Could not show the state after a failed session load")
+            return False
+
+    def _open_session(self, path: Path) -> bool:
         try:
             state = sess.read_session(path)
         except sess.SessionError as e:
@@ -350,16 +364,29 @@ class MainWindow(QMainWindow):
                 return False
         try:
             restored = sess.apply_session(self.ctl, state, data)
+        except sess.SessionError as e:
+            self.show_error("Cannot open the session", str(e))
+            return False
         except LoadError as e:
             self.show_error("Cannot open the data file of the session", str(e))
-            return False
-        except Exception as e:  # noqa: BLE001 - a bad session must not close the window
-            self.show_error(
-                "Cannot open the session", f"Unexpected error: {e}\n\n{traceback.format_exc()}"
-            )
+            self._show_controller_state()
             return False
         self.session_path = path
         self.settings.set_folder("data", Path(data).resolve().parent)
+        self._show_controller_state()
+        self.mark_saved()
+        if restored.warnings:
+            self._set_messages(list(self.ctl.loaded.meta.warnings) + restored.warnings)
+            self.show_warning(
+                "Session opened with changes",
+                "The session was opened, but not everything could be restored:\n\n"
+                + "\n".join(f"• {w}" for w in restored.warnings),
+            )
+        self.statusBar().showMessage(f"Session {path.name} opened.", 8000)
+        return True
+
+    def _show_controller_state(self) -> None:
+        """Bring all controls in line with the controller (after a session load)."""
         self.show_empty.blockSignals(True)
         self.show_empty.setChecked(self.ctl.show_empty)
         self.show_empty.blockSignals(False)
@@ -367,16 +394,6 @@ class MainWindow(QMainWindow):
         self.formula_panel.load_state()
         self.fit_panel.refresh()
         self.replot()
-        self.mark_saved()
-        if restored.warnings:
-            self._set_messages(list(self.ctl.loaded.meta.warnings) + restored.warnings)
-            self.show_warning(
-                "Session opened with changes",
-                "The session was opened, but not everything fitted the data file:\n\n"
-                + "\n".join(f"• {w}" for w in restored.warnings),
-            )
-        self.statusBar().showMessage(f"Session {path.name} opened.", 8000)
-        return True
 
     def ask_for_missing_data(self, message: str, name: str) -> Path | None:
         """Tell the user the data file is missing and let them choose it (tests replace this)."""
