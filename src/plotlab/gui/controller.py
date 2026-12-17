@@ -1,7 +1,16 @@
-"""The GUI's logic, without Qt: what file is open, how it was imported, what to plot.
+"""The GUI's logic, without Qt: what files are open, how they were imported, what to plot.
 
-The windows only translate widget changes into calls on :class:`PlotController`
-and show what it returns, so everything here is tested without a window.
+A plot shows one or more *datasets* (:class:`Dataset`): a file with its import
+settings, hidden columns, column mapping, display settings (label, colour, line,
+marker, Y axis) and its own formula and fit. :class:`PlotController` holds the
+ordered list of datasets, the settings shared by the whole plot (plot type, axes,
+title, grid, legend) and which dataset is *active*. The tabs and the table work on
+the active dataset: every attribute and method of the active dataset can be used
+on the controller directly (``ctl.loaded``, ``ctl.update_spec(...)``), so with one
+file it behaves as it did before several files were possible.
+
+The windows only translate widget changes into calls on the controller and show
+what it returns, so everything here is tested without a window.
 """
 
 from __future__ import annotations
@@ -31,11 +40,13 @@ from plotlab.plotting import (
     ERRORBAR_TYPES,
     MAPPING_FIELDS,
     MAX_DISPLAY_POINTS,
+    NO_X_TYPES,
     PLOT_TYPES,
     XYZ_TYPES,
+    Layer,
     PlotSpec,
     RenderResult,
-    render,
+    render_layers,
 )
 
 PREVIEW_ROWS = 100
@@ -50,12 +61,45 @@ class OpenResult:
     warnings: list[str] = field(default_factory=list)
 
 
-class PlotController:
-    def __init__(
-        self, presets: PresetStore | None = None, max_points: int = MAX_DISPLAY_POINTS
-    ) -> None:
-        self.presets = presets
-        self.max_points = max_points
+# A fixed, colour-blind-safe cycle (Okabe & Ito) for several datasets in one plot.
+COLOR_CYCLE = (
+    "#0072B2",  # blue
+    "#E69F00",  # orange
+    "#009E73",  # green
+    "#D55E00",  # vermillion
+    "#CC79A7",  # purple
+    "#56B4E9",  # sky blue
+    "#000000",  # black
+    "#F0E442",  # yellow
+)
+LINESTYLES = {"solid": "-", "dashed": "--", "dotted": ":", "dash-dot": "-."}
+MARKERS = {
+    "(plot type)": "",
+    "circle": "o",
+    "square": "s",
+    "triangle": "^",
+    "diamond": "D",
+    "cross": "x",
+    "plus": "+",
+    "point": ".",
+}
+Y_AXES = ("left", "right")
+MAX_DATASETS = 20
+MAX_LABEL = 200
+_HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+class Dataset:
+    """One file in the plot: data, import settings, mapping, display, formula and fit.
+
+    ``spec`` is the plot's shared settings (from the owning controller) with this
+    dataset's column mapping; setting it stores the mapping here and the rest in
+    the controller.
+    """
+
+    def __init__(self, owner: PlotController) -> None:
+        self.owner = owner
+        self.presets = owner.presets
         self.path: Path | None = None
         self.loaded: LoadedData | None = None
         self.options: ImportOptions | None = None  # text files only
@@ -64,13 +108,73 @@ class PlotController:
         self.preset_name: str | None = None
         self.hidden: tuple[str, ...] = ()  # columns the user chose to hide
         self.show_empty = False  # show hidden and empty columns
-        self.spec = PlotSpec()
+        self._mapping = {k: getattr(PlotSpec(), k) for k in MAPPING_FIELDS}
+        # display
+        self.name = ""  # legend label; "" -> the file name
+        self.color: str | None = None  # None -> automatic
+        self.linestyle = "-"
+        self.marker = ""  # "" -> what the plot type uses
+        self.visible = True
+        self.y_axis = "left"
         from plotlab.gui.formula_controller import FormulaController
 
         self.formula = FormulaController(self)
         from plotlab.gui.fit_controller import FitController
 
         self.fit = FitController(self)
+
+    # ------------------------------------------------------------ spec and display
+
+    @property
+    def spec(self) -> PlotSpec:
+        return self.owner._globals.with_changes(**self._mapping)
+
+    @spec.setter
+    def spec(self, spec: PlotSpec) -> None:
+        self._mapping = {k: getattr(spec, k) for k in MAPPING_FIELDS}
+        self.owner._globals = spec
+
+    @property
+    def label_text(self) -> str:
+        """The dataset's name in the legend and the Datasets list."""
+        if self.name:
+            return self.name
+        return self.path.name if self.path is not None else "(no file)"
+
+    def set_display(self, **changes) -> None:
+        """Change label (``name``), ``color``, ``linestyle``, ``marker``, ``visible``,
+        ``y_axis``. Checks everything first; raises ValueError for values it cannot use."""
+        checked = {}
+        for key, value in changes.items():
+            if key == "name":
+                value = str(value).strip()
+                if len(value) > MAX_LABEL:
+                    raise ValueError(f"A label has at most {MAX_LABEL} characters.")
+            elif key == "color":
+                if value is not None and not _HEX_COLOR.match(str(value)):
+                    raise ValueError(f"Not a colour: {value!r} (use #rrggbb).")
+            elif key == "linestyle":
+                if value not in LINESTYLES.values():
+                    raise ValueError(f"Unknown line style {value!r}.")
+            elif key == "marker":
+                if value not in MARKERS.values():
+                    raise ValueError(f"Unknown marker {value!r}.")
+            elif key == "y_axis":
+                if value not in Y_AXES:
+                    raise ValueError("The Y axis is 'left' or 'right'.")
+            elif key == "visible":
+                value = bool(value)
+            else:
+                raise ValueError(f"Unknown display setting {key!r}.")
+            checked[key] = value
+        for key, value in checked.items():
+            setattr(self, key, value)
+
+    def x_kind(self) -> str | None:
+        """What is on X: "number" (also the row number), "date" or "text"; None: no file."""
+        if self.loaded is None:
+            return None
+        return column_kind(self.loaded.data, self.spec.x)
 
     # ------------------------------------------------------------ files
 
@@ -83,10 +187,13 @@ class PlotController:
         path: str | Path,
         options: ImportOptions | None = None,
         hidden: tuple[str, ...] | None = None,
+        new_plot: bool = True,
     ) -> OpenResult:
         """Load a file. On error the previous file stays open and LoadError is raised.
 
         ``options`` / ``hidden`` (from a session) replace the preset and detection.
+        ``new_plot``: the plot's shared settings (labels, limits, title) start afresh;
+        otherwise (a file added to a plot) only this dataset's mapping is set.
         """
         path = Path(path)
         detected = report = None
@@ -112,11 +219,20 @@ class PlotController:
             self.hidden = tuple(hidden)
         self.formula.forget_file()
         self.fit.clear_range()
-        # a new file: new mapping and labels; plot type, grid and legend stay
         old = self.spec
-        self.spec = self.default_spec(
-            PlotSpec(plot_type=old.plot_type, grid=old.grid, legend=old.legend)
-        )
+        if new_plot:
+            # a new file: new mapping and labels; plot type, grid and legend stay
+            self.spec = self.default_spec(
+                PlotSpec(
+                    plot_type=old.plot_type,
+                    grid=old.grid,
+                    legend=old.legend,
+                    legend_loc=old.legend_loc,
+                )
+            )
+        else:
+            mapping = self.default_spec(old)
+            self._mapping = {k: getattr(mapping, k) for k in MAPPING_FIELDS}
         if preset and preset.remember and preset.mapping:
             self.spec = self._with_mapping(self.spec, preset.mapping)
         return OpenResult(path, self.preset_name, list(loaded.meta.warnings))
@@ -338,12 +454,9 @@ class PlotController:
             yerr=spec.yerr if spec.yerr in cols else None,
         )
 
-    def render(self, fig: Figure) -> RenderResult:
-        if self.loaded is None:
-            fig.clear()
-            return RenderResult()
-        overlays = []
-        problems = []
+    def overlays(self) -> tuple[list, object, list[str]]:
+        """The formula and fit curves and the fit residuals of this dataset."""
+        overlays, problems = [], []
         try:
             curve = self.formula.curve()
         except FormulaError as e:
@@ -360,17 +473,7 @@ class PlotController:
             problems.append(f"Fit curve: {e}")
         if fitted is not None:
             overlays.append(fitted)
-        result = render(
-            fig,
-            self.loaded.data,
-            self.effective_spec(),
-            self.label,
-            self.max_points,
-            overlays=overlays,
-            residuals=residuals,
-        )
-        result.warnings += problems
-        return result
+        return overlays, residuals, problems
 
     def effective_spec(self) -> PlotSpec:
         """The spec without settings the plot type does not use (their controls are
@@ -385,6 +488,28 @@ class PlotController:
 
     # ------------------------------------------------------------ status
 
+    def pick_x_of_kind(self, kind: str) -> str | None:
+        """Make X a column of ``kind`` ("number" or "date"); returns a note, or raises
+        LoadError if the file has no such column."""
+        cols = self.columns()
+        df = self.loaded.data
+        if kind == "date":
+            dates = [c for c in cols if column_kind(df, c) == "date"]
+            if not dates:
+                raise LoadError("it has no date column")
+            self._mapping["x"] = dates[0]
+        else:
+            numbers = [c for c in cols if column_kind(df, c) == "number"]
+            x, ys = default_mapping(self.loaded, numbers)
+            if x is None:
+                raise LoadError("it has no second number column to use as X")
+            self._mapping["x"] = x
+            if ys and not [y for y in self._mapping["ys"] if y != x]:
+                self._mapping["ys"] = ys
+            self._mapping["ys"] = tuple(y for y in self._mapping["ys"] if y != x)
+        what = self.label(self._mapping["x"]) if self._mapping["x"] else "the row number"
+        return f"{self.label_text}: X is {what}, because the plot has {kind}s on X."
+
     def describe(self) -> str:
         """One line for the status bar / file label."""
         if self.loaded is None or self.path is None:
@@ -397,6 +522,296 @@ class PlotController:
         if self.preset_name:
             text += f", preset {self.preset_name!r}"
         return text
+
+
+# ---------------------------------------------------------------- several datasets
+
+# Used on the controller as on the active dataset (see the module docstring).
+_DELEGATED_STATE = (
+    "path",
+    "loaded",
+    "options",
+    "detected",
+    "report",
+    "preset_name",
+    "hidden",
+    "show_empty",
+    "spec",
+    "formula",
+    "fit",
+)
+_DELEGATED_METHODS = frozenset(
+    {
+        "is_text",
+        "preview",
+        "apply_options",
+        "preset_list",
+        "active_preset",
+        "save_preset",
+        "remember",
+        "forget",
+        "mapping",
+        "delete_preset",
+        "default_pattern",
+        "columns",
+        "plottable_columns",
+        "numeric_columns",
+        "label",
+        "set_show_empty",
+        "preview_table",
+        "default_spec",
+        "update_spec",
+        "effective_spec",
+        "x_kind",
+        "_keep_valid",
+        "_mapping_only",
+        "_default_z",
+        "_with_mapping",
+        "_store_mapping",
+    }
+)
+
+
+def _delegate(name: str) -> property:
+    def get(self):
+        return getattr(self.active, name)
+
+    def set_(self, value):
+        setattr(self.active, name, value)
+
+    return property(get, set_, doc=f"``{name}`` of the active dataset.")
+
+
+class PlotController:
+    """The datasets of one plot, the shared plot settings and the active dataset."""
+
+    def __init__(
+        self, presets: PresetStore | None = None, max_points: int = MAX_DISPLAY_POINTS
+    ) -> None:
+        self.presets = presets
+        self.max_points = max_points
+        self._globals = PlotSpec()
+        self.datasets: list[Dataset] = [Dataset(self)]
+        self._active = 0
+
+    def __getattr__(self, name: str):
+        if name in _DELEGATED_METHODS:
+            return getattr(self.active, name)
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    # ------------------------------------------------------------ datasets
+
+    @property
+    def active(self) -> Dataset:
+        return self.datasets[self._active]
+
+    @property
+    def active_index(self) -> int:
+        return self._active
+
+    @property
+    def loaded_datasets(self) -> list[Dataset]:
+        return [d for d in self.datasets if d.loaded is not None]
+
+    def visible_datasets(self) -> list[Dataset]:
+        return [d for d in self.datasets if d.loaded is not None and d.visible]
+
+    def open(
+        self,
+        path: str | Path,
+        options: ImportOptions | None = None,
+        hidden: tuple[str, ...] | None = None,
+    ) -> OpenResult:
+        """Open one file as a new plot (as before several files were possible).
+
+        The active dataset reads the file (its formula stays, as before); the other
+        datasets are removed. On error nothing changes and LoadError is raised.
+        """
+        ds = self.active
+        result = ds.open(path, options, hidden)
+        ds.name, ds.color, ds.visible, ds.y_axis = "", None, True, "left"
+        ds.linestyle, ds.marker = "-", ""
+        self.datasets, self._active = [ds], 0
+        return result
+
+    def add_file(
+        self,
+        path: str | Path,
+        options: ImportOptions | None = None,
+        hidden: tuple[str, ...] | None = None,
+    ) -> OpenResult:
+        """Add a file to the plot as a new dataset, which becomes the active one.
+
+        Presets and detection work as for :meth:`open`. If the file's X is of another
+        kind (numbers vs dates) than the plot's, another X of the right kind is taken
+        or the file is refused (LoadError). The first file of an empty plot is opened.
+        """
+        if not self.loaded_datasets:
+            return self.open(path, options, hidden)
+        if len(self.datasets) >= MAX_DATASETS:
+            raise LoadError(f"A plot has at most {MAX_DATASETS} files.")
+        ds = Dataset(self)
+        result = ds.open(path, options, hidden, new_plot=False)
+        wanted = self.plot_x_kind()
+        have = ds.x_kind()
+        if wanted is not None and have != wanted and self.spec.plot_type not in NO_X_TYPES:
+            try:
+                result.warnings.append(ds.pick_x_of_kind(wanted))
+            except LoadError as e:
+                raise LoadError(
+                    f"{Path(path).name} cannot be added: the plot has {wanted}s on X and "
+                    f"{e}. Numbers and dates cannot share one X axis."
+                ) from None
+        ds.color = self.free_color()
+        self.datasets.append(ds)
+        self._active = len(self.datasets) - 1
+        return result
+
+    def add_dataset(self, ds: Dataset) -> None:
+        """Append an already loaded dataset (sessions); no checks."""
+        if len(self.datasets) >= MAX_DATASETS:
+            raise LoadError(f"A plot has at most {MAX_DATASETS} files.")
+        if not self.loaded_datasets:
+            self.datasets = []
+        self.datasets.append(ds)
+
+    def clear(self) -> None:
+        """No file at all (a new, empty plot); the shared settings stay."""
+        self.datasets, self._active = [Dataset(self)], 0
+
+    def remove_dataset(self, index: int) -> None:
+        self._check_index(index)
+        if len(self.datasets) == 1:
+            self.clear()
+            return
+        del self.datasets[index]
+        if self._active > index or self._active >= len(self.datasets):
+            self._active = max(0, self._active - 1)
+
+    def move_dataset(self, index: int, delta: int) -> int:
+        """Move a dataset up (-1) or down (+1); returns its new place."""
+        self._check_index(index)
+        new = min(max(index + delta, 0), len(self.datasets) - 1)
+        active = self.active
+        ds = self.datasets.pop(index)
+        self.datasets.insert(new, ds)
+        self._active = self.datasets.index(active)
+        return new
+
+    def set_active(self, index: int) -> None:
+        self._check_index(index)
+        self._active = index
+
+    def set_display(self, index: int, **changes) -> None:
+        """Change label (``name``), ``color``, ``linestyle``, ``marker``, ``visible``,
+        ``y_axis`` of a dataset. Raises ValueError for values it cannot use."""
+        self._check_index(index)
+        self.datasets[index].set_display(**changes)
+
+    def _check_index(self, index: int) -> None:
+        if not 0 <= index < len(self.datasets):
+            raise IndexError(f"No dataset {index}.")
+
+    def free_color(self) -> str:
+        used = {self.color_of(d) for d in self.loaded_datasets}
+        for c in COLOR_CYCLE:
+            if c not in used:
+                return c
+        return COLOR_CYCLE[len(self.datasets) % len(COLOR_CYCLE)]
+
+    def color_of(self, ds: Dataset) -> str:
+        """The colour a dataset is drawn with when the plot has several."""
+        if ds.color:
+            return ds.color
+        i = self.datasets.index(ds) if ds in self.datasets else 0
+        return COLOR_CYCLE[i % len(COLOR_CYCLE)]
+
+    def plot_x_kind(self) -> str | None:
+        """The kind of X of the plot: the active dataset's, if it is shown."""
+        shown = self.visible_datasets()
+        ref = self.active if self.active in shown else (shown[0] if shown else None)
+        return ref.x_kind() if ref is not None else None
+
+    # ------------------------------------------------------------ drawing
+
+    def render(self, fig: Figure) -> RenderResult:
+        if self.active.loaded is None:
+            fig.clear()
+            return RenderResult()
+        spec = self.effective_spec()
+        shown = self.visible_datasets()
+        warnings: list[str] = []
+        if spec.plot_type in XYZ_TYPES and len(shown) > 1:
+            if self.active in shown:
+                warnings.append(
+                    f"A {spec.plot_type} shows one dataset: the active one "
+                    f"({self.active.label_text})."
+                )
+                shown = [self.active]
+            else:
+                shown = shown[:1]
+        if not shown:
+            fig.clear()
+            ax = fig.add_subplot(111)
+            ax.text(0.5, 0.5, "No dataset is visible", ha="center", va="center")
+            ax.set_axis_off()
+            return RenderResult(warnings=["Every dataset is hidden (Datasets list)."])
+        multi = len(shown) > 1
+        kind = self.plot_x_kind()
+        layers = []
+        for ds in shown:
+            if multi and kind and spec.plot_type not in NO_X_TYPES and ds.x_kind() != kind:
+                warnings.append(
+                    f"{ds.label_text} is not drawn: its X has {ds.x_kind()}s, the plot "
+                    f"{kind}s. Numbers and dates cannot share one X axis."
+                )
+                continue
+            overlays, residuals = [], None
+            if ds is self.active:
+                overlays, residuals, problems = ds.overlays()
+                warnings += problems
+            ds_spec = ds.effective_spec()
+            layers.append(
+                Layer(
+                    ds.loaded.data,
+                    ds_spec,
+                    ds.label,
+                    name=ds.label_text,
+                    color=self.color_of(ds) if multi or ds.color else None,
+                    linestyle=ds.linestyle if ds.linestyle != "-" else None,
+                    marker=ds.marker or None,
+                    right=ds.y_axis == "right",
+                    overlays=overlays,
+                    residuals=residuals,
+                )
+            )
+        result = render_layers(fig, layers, spec, self.max_points)
+        result.warnings += warnings
+        return result
+
+    def describe(self) -> str:
+        text = self.active.describe()
+        n = len(self.loaded_datasets)
+        if n > 1:
+            text += f"; {n} files in the plot"
+        return text
+
+
+for _name in _DELEGATED_STATE:
+    setattr(PlotController, _name, _delegate(_name))
+del _name
+
+
+def column_kind(df: pd.DataFrame, column: str | None) -> str:
+    """ "number", "date" or "text" (a column of words: bar categories)."""
+    if column is None:
+        return "number"  # the row number
+    s = df[column]
+    if pd.api.types.is_datetime64_any_dtype(s):
+        return "date"
+    if pd.api.types.is_numeric_dtype(s):
+        return "number"
+    return "text"
 
 
 # ---------------------------------------------------------------- default mapping

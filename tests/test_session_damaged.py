@@ -22,12 +22,22 @@ SECONDS = 2.0
 
 
 def _base_session(tmp_path_factory):
+    """A version 2 session with two datasets (all new fields set), its data files."""
     folder = tmp_path_factory.mktemp("damaged")
     data = folder / "m.csv"
     x = np.linspace(0, 10, 40)
     pd.DataFrame({"x (s)": x, "a (V)": 2 * x + 1, "b (V)": np.sin(x)}).to_csv(data, index=False)
+    data2 = folder / "n.csv"
+    pd.DataFrame({"t (s)": x, "u (V)": x**2}).to_csv(data2, index=False)
     c = PlotController(PresetStore(folder / "presets.json"))
-    c.open(data)
+    c.open(data2)
+    c.formula.set_formula(r"y = q x^2")
+    c.formula.show_curve = True
+    assert c.fit.run().ok
+    c.add_file(data)
+    c.set_display(0, name="second", color="#123456", linestyle="--", marker="s", y_axis="right")
+    c.set_display(1, visible=True)
+    c.update_spec(legend_loc="upper left")
     c.apply_options(c.options.with_changes(column_names=("x (s)", "a (V)", "b (V)")))
     c.update_spec(x="x (s)", ys=["a (V)", "b (V)"], yerr="b (V)", title="t", xlim=(1.0, 9.0))
     c.formula.set_alias("b (V)", "B")
@@ -42,7 +52,21 @@ def _base_session(tmp_path_factory):
     c.fit.set_row_range(2, 30)
     assert c.fit.run().ok
     path = sess.save_session(c, folder / "base")
-    return json.loads(path.read_text()), data, folder
+    return json.loads(path.read_text()), [data2, data], folder
+
+
+def to_v1(state: dict) -> dict:
+    """The active dataset of a version 2 session written as version 1 (Phase 4a)."""
+    ds = state["datasets"][state["active"]]
+    return {
+        "app": "PlotLab",
+        "version": 1,
+        "data": ds["data"],
+        "import": ds["import"],
+        "plot": {**state["plot"], **ds["mapping"]},
+        "formula": ds["formula"],
+        "fit": ds["fit"],
+    }
 
 
 @pytest.fixture(scope="module")
@@ -79,6 +103,10 @@ def _load(state, data, folder):
     try:
         checked = sess.read_session(p)
         ctl = PlotController(PresetStore(folder / "presets.json"))
+        if checked["version"] == 2 and len(checked["datasets"]) > 1:
+            data = [data[i % len(data)] for i in range(len(checked["datasets"]))]
+        elif isinstance(data, list):
+            data = data[1]  # the version 1 file is the active dataset (m.csv)
         return sess.apply_session(ctl, checked, data).warnings
     except sess.SessionError as e:
         return e
@@ -100,12 +128,18 @@ def _all_paths():
                 return path
 
         state, _, _ = _base_session(_Factory())
-    return ["/".join(map(str, p)) for p in _paths(state)]
+    v2 = [f"v2:{'/'.join(map(str, p))}" for p in _paths(state)]
+    v1 = [f"v1:{'/'.join(map(str, p))}" for p in _paths(to_v1(state))]
+    return v2 + v1
 
 
 @pytest.mark.parametrize("where", _all_paths())
 def test_every_place_with_bad_values(base, where):
+    """Version 2 (two datasets, all fields) and version 1 files, each value replaced."""
     state, data, folder = base
+    version, where = where.split(":", 1)
+    if version == "v1":
+        state = to_v1(state)
     keys = tuple(int(k) if k.isdigit() else k for k in where.split("/") if k)
     for bad in BAD_VALUES:
         start = time.perf_counter()
@@ -114,6 +148,39 @@ def test_every_place_with_bad_values(base, where):
         assert took < SECONDS, f"{where} = {str(bad)[:30]!r} took {took:.1f} s"
         if isinstance(result, sess.SessionError):
             assert len(str(result)) < 1000  # a readable message, not the bad value
+
+
+@pytest.mark.parametrize(
+    "where, value, message",
+    [
+        ("datasets/1/data/path", 5, "/datasets/1/data/path: expected text"),
+        ("datasets/1/display/color", "red", "/datasets/1/display/color: not in the expected"),
+        ("datasets/0/display/y_axis", "top", "/datasets/0/display/y_axis: expected one of"),
+        ("datasets/0/display/visible", 1, "/datasets/0/display/visible: expected true"),
+        ("datasets/0/display/name", "n" * 300, "/datasets/0/display/name: text longer"),
+        ("datasets/0/display/marker", "*", "/datasets/0/display/marker: expected one"),
+        ("active", 5, "/active: there are only 2 datasets"),
+        ("active", -1, "/active: expected a whole number from 0 to 19"),
+        ("datasets", [], "has no data file"),
+        ("plot/legend_loc", "somewhere", "/plot/legend_loc: expected one of"),
+        ("plot/xlog", "yes", "/plot/xlog: expected true or false"),
+        ("datasets/1/mapping/ys", ["y"] * 20_000, "/datasets/1/mapping/ys: list longer than"),
+    ],
+)
+def test_damage_is_named_by_its_json_path(base, where, value, message):
+    state, data, folder = base
+    keys = tuple(int(k) if k.isdigit() else k for k in where.split("/"))
+    result = _load(_replace(state, keys, value), data, folder)
+    assert isinstance(result, sess.SessionError)
+    assert message in str(result) and "Nothing was changed" in str(result)
+
+
+def test_more_than_20_datasets(base):
+    state, data, folder = base
+    many = _replace(state, ("datasets",), state["datasets"] * 11)
+    result = _load(many, data, folder)
+    assert isinstance(result, sess.SessionError)
+    assert "/datasets: list longer than 20 items" in str(result)
 
 
 @pytest.mark.parametrize(
@@ -135,10 +202,10 @@ def test_every_place_with_bad_values(base, where):
         ("formula/mode", "python", "/formula/mode: expected one of"),
     ],
 )
-def test_damage_is_named_by_its_json_path(base, where, value, message):
+def test_version_1_damage_is_named_by_its_json_path(base, where, value, message):
     state, data, folder = base
     keys = tuple(int(k) if k.isdigit() else k for k in where.split("/"))
-    result = _load(_replace(state, keys, value), data, folder)
+    result = _load(_replace(to_v1(state), keys, value), data, folder)
     assert isinstance(result, sess.SessionError)
     assert message in str(result) and "Nothing was changed" in str(result)
 
@@ -174,15 +241,19 @@ def test_a_damaged_part_becomes_a_warning(base, monkeypatch):
     monkeypatch.setattr(FitController, "run", broken)
     ctl = PlotController(PresetStore(folder / "presets.json"))
     warnings = sess.apply_session(ctl, sess.validate(state), data).warnings
-    assert any("The fit could not be restored (RuntimeError: boom)" in w for w in warnings)
+    assert "m.csv: The fit could not be restored (RuntimeError: boom); defaults are used." in (
+        warnings
+    )
+    assert ctl.active.path.name == "m.csv"
     assert ctl.fit.bounds == {} and ctl.fit.x_range == (None, None)  # defaults
     assert ctl.spec.title == "t" and ctl.formula.text == "y = k x + d"  # the rest is there
     assert [c.name for c in ctl.formula.columns_made] == ["sum"]
+    assert ctl.datasets[0].color == "#123456"  # the other dataset is complete
 
 
 def test_saved_import_options_that_break_the_loader(base):
     state, data, folder = base
-    damaged = _replace(state, ("import", "options", "encoding"), "no-such-codec")
+    damaged = _replace(state, ("datasets", 1, "import", "options", "encoding"), "no-such-codec")
     warnings = _load(damaged, data, folder)
     assert isinstance(warnings, list)
     assert any("import settings" in w for w in warnings)

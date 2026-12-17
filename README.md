@@ -1,6 +1,6 @@
 # PlotLab
 
-A small desktop tool for plotting data files. **Status: Phase 4a (sessions, export, settings).**
+A small desktop tool for plotting data files. **Status: Phase 4b (several files in one plot).**
 
 ## Run the app
 
@@ -119,6 +119,28 @@ LaTeX forms that do **not** work (each gives a clear message):
 | `T_{a b}`, `T_{a+b}` | subscripts may only contain letters and digits |
 | `A(x+1)` | works, but means A times (x+1) (no user functions) |
 
+## Several files in one plot ("Datasets", tab "Plot")
+
+* **File > Add file to plot…** (several files can be selected), the **Add file…**
+  button, or drop several files on the window. Each file is read with its own
+  import settings (presets and detection as for Open) and has its own X/Y mapping,
+  hidden columns, formula and fit. **File > Open data file…** still starts a new
+  plot with one file.
+* The **Datasets** list: tick = visible; select = the *active* dataset, which the
+  Plot, Formula and Fit tabs and the table show; ▲ ▼ change the order (and the
+  legend); **Remove**; **Label**, colour, line style, marker and **Y axis**
+  (left/right, two axes at most) of the active dataset.
+* All datasets share the X axis (and the left Y axis). Axis labels come from the
+  datasets unless you type one; if their columns or units differ, the first
+  dataset's label is used and a note says so. Numbers and dates cannot share an X
+  axis: such a file is refused (or, if it has a column of the right kind, that one
+  is used as X, with a note). Plot type, limits, log, grid, title, legend and its
+  position are shared by the whole plot. Colours follow a colour-blind-safe cycle
+  (Okabe-Ito).
+* The formula and fit curves are drawn for the active dataset only. Heatmap and
+  contour show the active dataset only; "Color by" is used only with one dataset.
+* At most 20 files in one plot.
+
 ## Sessions, export and settings (menu "File")
 
 * **Sessions** (`*.plotlab.json`): **Open session…**, **Save session**, **Save
@@ -128,7 +150,10 @@ LaTeX forms that do **not** work (each gives a clear message):
   parameters, the formula columns as formulas, and the fit settings with the last
   result. It never contains the data: formula columns and the fit are computed
   again on opening (with a warning if the fit now gives another R²).
-  * Data file not found (at either path): you are asked to choose it.
+  * Sessions are saved as version 2 (a list of datasets, the active one and the
+    plot settings); version 1 files from Phase 4a still open, as one dataset.
+  * Data file not found (at either path): you are asked to choose it, file by
+    file; cancel leaves that dataset out (the rest still opens).
   * File changed: what still fits is restored; the rest is listed in a message.
   * Broken file or one from a newer PlotLab: a clear error, nothing changes.
   * The window title shows the session (or data file) name, with `*` for
@@ -142,10 +167,12 @@ LaTeX forms that do **not** work (each gives a clear message):
   (default `,` and `.`) and optional `#` comment lines with the source file and
   the formulas. Times with a time zone are written in UTC with `+00:00`. Optionally
   also a second file `<name>_formula_grid.csv` with the formula on its dense X grid
-  (the "Grid points" of the Formula tab).
+  (the "Grid points" of the Formula tab). With several visible datasets: one file
+  per dataset into a folder (default), one long-form file (`dataset, x column, x,
+  y column, y, x error, y error, formula, fit`), or the active dataset only.
 * **Export fit report…**: `.txt` (aligned text) or `.csv`: parameters with values
   and standard errors (fixed ones marked), R², RMSE, points, range, formula,
-  bounds.
+  bounds; with several datasets one section per dataset that has a fit.
 * **Settings** remembered between runs (QSettings, "PlotLab"): last data, session
   and export folders, the export dialog values, window size and position, panel
   sizes. **Reset settings…** forgets them (import presets are kept). Set the
@@ -250,7 +277,8 @@ src/plotlab/gui/controller.py  all GUI logic (PlotController), no Qt, tested dir
 src/plotlab/gui/formula_controller.py  formula tab logic (FormulaController), no Qt
 src/plotlab/gui/fit_controller.py      fit tab logic (FitController), no Qt
 src/plotlab/gui/       Qt widgets: main_window.py, import_dialog.py, formula_panel.py,
-                       fit_panel.py, export_dialogs.py, settings.py (QSettings),
+                       fit_panel.py, datasets_panel.py, export_dialogs.py,
+                       settings.py (QSettings),
                        table_model.py
 tests/                 pytest; tests/fixtures/ = 50-row copies of data/ + broken files
                        test_gui_smoke.py runs the real widgets on Qt's offscreen platform

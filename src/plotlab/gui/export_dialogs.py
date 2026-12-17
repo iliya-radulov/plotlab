@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from plotlab.export import CsvOptions, ExportError, FigureOptions
+from plotlab.export import DATASET_MODES, CsvOptions, ExportError, FigureOptions
 
 FORMATS = {"PNG image": "png", "PDF (vector)": "pdf", "SVG (vector)": "svg"}
 DELIMITERS = {"Comma ,": ",", "Semicolon ;": ";", "Tab": "\t", "Space": " "}
@@ -107,7 +107,7 @@ class FigureExportDialog(QDialog):
 
 
 class CsvExportDialog(QDialog):
-    def __init__(self, options: CsvOptions, parent=None):
+    def __init__(self, options: CsvOptions, parent=None, several: bool = False):
         super().__init__(parent)
         self.setWindowTitle("Export plotted data")
         self.delimiter = QComboBox()
@@ -117,6 +117,10 @@ class CsvExportDialog(QDialog):
         for label, key in DECIMALS.items():
             self.decimal.addItem(label, key)
         self.comment = QCheckBox("Comment lines (# ...) with the source file and formulas")
+        self.datasets = QComboBox()
+        for key, label in DATASET_MODES.items():
+            self.datasets.addItem(label, key)
+        self.datasets.setVisible(several)
         self.formula_grid = QCheckBox(
             "Also the formula on a dense X grid (second file …_formula_grid.csv)"
         )
@@ -135,6 +139,8 @@ class CsvExportDialog(QDialog):
         form = QFormLayout()
         form.addRow("Delimiter", self.delimiter)
         form.addRow("Decimal separator", self.decimal)
+        if several:
+            form.addRow("All visible datasets", self.datasets)
         form.addRow(self.comment)
         form.addRow(self.formula_grid)
         lay = QVBoxLayout(self)
@@ -154,6 +160,7 @@ class CsvExportDialog(QDialog):
         self.decimal.setCurrentIndex(max(0, self.decimal.findData(o.decimal)))
         self.comment.setChecked(o.comment_header)
         self.formula_grid.setChecked(o.formula_grid)
+        self.datasets.setCurrentIndex(max(0, self.datasets.findData(o.datasets)))
 
     def options(self) -> CsvOptions:
         return CsvOptions(
@@ -161,6 +168,7 @@ class CsvExportDialog(QDialog):
             self.decimal.currentData(),
             self.comment.isChecked(),
             self.formula_grid.isChecked(),
+            self.datasets.currentData(),
         )
 
     def _check(self, *_args) -> None:

@@ -5,7 +5,8 @@ from __future__ import annotations
 import csv
 import io
 import math
-from dataclasses import asdict, dataclass, fields
+import re
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -115,12 +116,22 @@ def export_figure(
 # ---------------------------------------------------------------- data
 
 
+DATASET_MODES = {
+    "each": "one file per dataset (into a folder)",
+    "long": "one file, long form (dataset, x, y, ...)",
+    "active": "the active dataset only",
+}
+
+
 @dataclass
 class CsvOptions:
     delimiter: str = ","
     decimal: str = "."
     comment_header: bool = True
     formula_grid: bool = False  # also write the formula on a dense X grid (second file)
+    # with several visible datasets: "each" (one file per dataset, into a folder),
+    # "long" (one file, a row per dataset, row and Y column) or "active" (as one file)
+    datasets: str = "each"
 
     def check(self) -> None:
         if self.delimiter not in (",", ";", "\t", " "):
@@ -129,6 +140,8 @@ class CsvOptions:
             raise ExportError("The decimal separator must be '.' or ','.")
         if self.delimiter == self.decimal:
             raise ExportError("The delimiter and the decimal separator must differ.")
+        if self.datasets not in DATASET_MODES:
+            raise ExportError(f"Unknown choice for several datasets: {self.datasets!r}.")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -219,20 +232,7 @@ def export_csv(
         lines.append(f"on {ctl.formula.grid_points} evenly spaced X values")
         lines.append(_params(ctl.formula.param_values()))
         tables.append((grid_path(path), formula_grid_data(ctl), lines))
-    for out, table, comments in tables:  # everything is computed before writing
-        buf = io.StringIO()
-        if options.comment_header:
-            for line in comments:
-                buf.write(f"# {line}\n")
-        table.to_csv(
-            buf,
-            sep=options.delimiter,
-            decimal=options.decimal,
-            index=False,
-            quoting=csv.QUOTE_MINIMAL,
-        )
-        out.write_text(buf.getvalue(), encoding="utf-8")
-    return [t[0] for t in tables]
+    return _write_tables(tables, options)  # everything was computed before writing
 
 
 def _plain(s: pd.Series):
@@ -303,17 +303,168 @@ def fit_report_rows(ctl: PlotController) -> list[list[str]]:
 
 
 def export_fit_report(ctl: PlotController, path: str | Path) -> Path:
-    """``.csv``: comma-separated rows; anything else: aligned plain text."""
-    rows = fit_report_rows(ctl)
+    """``.csv``: comma-separated rows; anything else: aligned plain text.
+
+    With several datasets in the plot, one section per dataset that has a fit.
+    """
     path = Path(path)
+    datasets = getattr(ctl, "loaded_datasets", [ctl])
+    if len(datasets) <= 1:
+        sections = [(None, fit_report_rows(ctl))]
+    else:
+        sections = [
+            (ds.label_text, fit_report_rows(ds))
+            for ds in datasets
+            if ds.fit.current_result() is not None
+        ]
+        if not sections:
+            raise ExportError("No dataset has a fit result; press Fit first.")
     if path.suffix.lower() == ".csv":
+        rows: list[list[str]] = []
+        for name, part in sections:
+            if name is not None:
+                if rows:
+                    rows.append([])
+                rows.append(["dataset", name])
+            rows += part
         buf = io.StringIO()
         csv.writer(buf, lineterminator="\n").writerows(rows)
         path.write_text(buf.getvalue(), encoding="utf-8")
         return path
-    width = max(len(r[0]) for r in rows if r)
     lines = ["PlotLab fit report", ""]
-    for r in rows:
-        lines.append("" if not r else f"{r[0]:<{width}}  " + "  ".join(r[1:]))
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    for name, rows in sections:
+        if name is not None:
+            lines += [f"== Dataset: {name} ==", ""]
+        width = max(len(r[0]) for r in rows if r)
+        for r in rows:
+            lines.append("" if not r else f"{r[0]:<{width}}  " + "  ".join(r[1:]))
+        lines.append("")
+    path.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
     return path
+
+
+# ---------------------------------------------------------------- several datasets
+
+
+def long_form_data(ctl: PlotController) -> pd.DataFrame:
+    """All visible datasets in one table, one row per dataset, data row and Y column.
+
+    Columns: dataset, x column, x, y column, y, x error, y error, formula (the
+    dataset's formula curve on that row, if shown), fit (the dataset's fit curve, on
+    the rows of the fitted Y column). Formula columns count as Y columns.
+    """
+    parts = []
+    for ds in ctl.visible_datasets():
+        df = ds.loaded.data
+        spec = ds.effective_spec()
+        n = len(df)
+        if spec.plot_type in NO_X_TYPES:
+            x_name, x = "", np.full(n, np.nan)
+        elif spec.x is None:
+            x_name, x = "Row", np.arange(1, n + 1)
+        else:
+            x_name, x = ds.label(spec.x), _plain(df[spec.x])
+        ys = list(spec.ys[:1] if spec.plot_type in XYZ_TYPES | NO_X_TYPES else spec.ys)
+        ys += [c.name for c in ds.formula.columns_made if c.name in df and c.name not in ys]
+        formula = None
+        fc = ds.formula
+        if fc.show_curve and fc.parsed is not None:
+            try:
+                formula = fc.evaluate_rows()
+            except FormulaError:
+                formula = None
+        r = ds.fit.current_result()
+        fit_on = r is not None and ds.fit.show_fit
+        for y in ys:
+            part = pd.DataFrame(
+                {
+                    "dataset": ds.label_text,
+                    "x column": x_name,
+                    "x": x,
+                    "y column": ds.label(y),
+                    "y": _plain(df[y]),
+                    "x error": _plain(df[spec.xerr]) if spec.xerr else np.nan,
+                    "y error": _plain(df[spec.yerr]) if spec.yerr else np.nan,
+                    "formula": formula if formula is not None else np.nan,
+                    "fit": r.y_fit if fit_on and ds.fit.target == y else np.nan,
+                }
+            )
+            parts.append(part)
+    if not parts:
+        raise ExportError("No visible dataset to export.")
+    table = pd.concat(parts, ignore_index=True)
+    for col in ("x error", "y error", "formula", "fit"):
+        if table[col].isna().all():
+            del table[col]
+    return table
+
+
+def safe_file_name(name: str) -> str:
+    """A file name made from a dataset label: no folders, no odd characters."""
+    stem = name.rsplit(".", 1)[0] if "." in name else name
+    stem = re.sub(r"[^\w\-. ]+", "_", stem).strip(" ._") or "dataset"
+    return stem[:100]
+
+
+def export_data(ctl: PlotController, target: str | Path, options: CsvOptions | None = None):
+    """Export the plotted data, as the options say. ``target`` is a file, or a folder
+    for one file per dataset. Returns the files written."""
+    options = options or CsvOptions()
+    options.check()
+    shown = ctl.visible_datasets()
+    if len(shown) <= 1 or options.datasets == "active":
+        source = shown[0] if len(shown) == 1 and options.datasets != "active" else ctl.active
+        target = Path(target)
+        if target.is_dir():  # a folder (one file per dataset) with one dataset in it
+            target = target / f"{safe_file_name(source.label_text)}.csv"
+        return export_csv(source, target, options)
+    if options.datasets == "long":
+        return _write_tables([(Path(target), long_form_data(ctl), _long_comments(ctl))], options)
+    folder = Path(target)
+    if not folder.is_dir():
+        raise ExportError(f"{folder} is not a folder.")
+    written: list[Path] = []
+    used: set[str] = set()
+    plans = []
+    for ds in shown:
+        stem, k = safe_file_name(ds.label_text), 2
+        name = f"{stem}.csv"
+        while name.lower() in used:
+            name, k = f"{stem} ({k}).csv", k + 1
+        used.add(name.lower())
+        plans.append((ds, folder / name))
+    for ds, _path in plans:  # check each before writing any
+        plotted_data(ds)
+        if options.formula_grid and ds.formula.parsed is not None:
+            formula_grid_data(ds)
+    for ds, path in plans:
+        grid = options.formula_grid and ds.formula.parsed is not None
+        written += export_csv(ds, path, replace(options, formula_grid=grid))
+    return written
+
+
+def _long_comments(ctl: PlotController) -> list[str]:
+    lines = ["PlotLab export of several datasets (long form)"]
+    for ds in ctl.visible_datasets():
+        lines.append(f"Dataset {ds.label_text!r}: {ds.path}")
+        fc = ds.formula
+        if fc.text.strip() and fc.show_curve:
+            lines.append(f"  formula ({fc.mode}): {fc.text}")
+    return lines
+
+
+def _write_tables(tables, options: CsvOptions) -> list[Path]:
+    for out, table, comments in tables:
+        buf = io.StringIO()
+        if options.comment_header:
+            for line in comments:
+                buf.write(f"# {line}\n")
+        table.to_csv(
+            buf,
+            sep=options.delimiter,
+            decimal=options.decimal,
+            index=False,
+            quoting=csv.QUOTE_MINIMAL,
+        )
+        out.write_text(buf.getvalue(), encoding="utf-8")
+    return [t[0] for t in tables]

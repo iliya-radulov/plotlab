@@ -29,6 +29,18 @@ MAX_DISPLAY_POINTS = 200_000
 
 # PlotSpec fields that say which column goes where (remembered per file pattern).
 MAPPING_FIELDS = ("x", "ys", "color_by", "z", "xerr", "yerr")
+LEGEND_LOCATIONS = (
+    "best",
+    "upper right",
+    "upper left",
+    "lower left",
+    "lower right",
+    "center left",
+    "center right",
+    "lower center",
+    "upper center",
+    "center",
+)
 
 
 @dataclass(frozen=True)
@@ -52,6 +64,7 @@ class PlotSpec:
     ylim: tuple[float | None, float | None] = (None, None)
     grid: bool = True
     legend: bool = True
+    legend_loc: str = "best"  # one of LEGEND_LOCATIONS
 
     def with_changes(self, **changes: Any) -> PlotSpec:
         return replace(self, **changes)
@@ -83,6 +96,27 @@ class Curve:
     c_label: str = ""  # its label (with unit), for the colorbar
     xerr: np.ndarray | None = None
     yerr: np.ndarray | None = None
+    # look (None: matplotlib's default for the plot type)
+    color: str | None = None
+    linestyle: str | None = None
+    marker: str | None = None
+    alpha: float | None = None
+
+
+@dataclass
+class Layer:
+    """One dataset to draw: its table, its column mapping and how it looks."""
+
+    df: pd.DataFrame
+    spec: PlotSpec  # the plot's settings with this dataset's columns
+    label: Callable[[str], str] = str  # column -> label with unit
+    name: str = ""  # legend name of the dataset (used when there are several)
+    color: str | None = None
+    linestyle: str | None = None
+    marker: str | None = None
+    right: bool = False  # on the right-hand Y axis
+    overlays: Sequence[Overlay] = ()
+    residuals: Overlay | None = None
 
 
 @dataclass
@@ -131,7 +165,7 @@ def _colorable(spec: PlotSpec, curves: list[Curve]) -> bool:
 def plot_line(ax: Axes, curves: list[Curve], spec: PlotSpec) -> list[str]:
     if not _colorable(spec, curves):
         for c in curves:
-            (ln,) = ax.plot(c.x, c.y, label=c.label)
+            (ln,) = ax.plot(c.x, c.y, label=c.label, **_line_style(c))
             _errorbars(ax, c, ln.get_color())
         return []
     norm = _color_norm(curves)
@@ -167,9 +201,13 @@ def _scatter(ax: Axes, curves: list[Curve], spec: PlotSpec, line: bool) -> list[
     for c in curves:
         if line:
             (ln,) = ax.plot(c.x, c.y, "-", linewidth=1, label=None if colored else c.label)
+            if c.linestyle:
+                ln.set_linestyle(c.linestyle)
             if not colored:
-                ln.set_marker("o")
+                ln.set_marker(c.marker or "o")
                 ln.set_markersize(3)
+                if c.color:
+                    ln.set_color(c.color)
                 _errorbars(ax, c, ln.get_color())
                 continue
             ln.set_color("0.6")
@@ -177,7 +215,8 @@ def _scatter(ax: Axes, curves: list[Curve], spec: PlotSpec, line: bool) -> list[
             sc = ax.scatter(c.x, c.y, c=c.c, s=9, cmap="viridis", norm=norm, label=c.label)
             _errorbars(ax, c, "0.5")
         else:
-            pc = ax.scatter(c.x, c.y, s=9, label=c.label)
+            style = {"color": c.color} if c.color else {}
+            pc = ax.scatter(c.x, c.y, s=9, label=c.label, marker=c.marker or "o", **style)
             _errorbars(ax, c, pc.get_facecolor()[0])
     if sc is not None:
         _colorbar(ax, sc, curves)
@@ -205,7 +244,7 @@ def plot_histogram(ax: Axes, curves: list[Curve], spec: PlotSpec) -> list[str]:
     warnings = []
     c = curves[0]
     values = c.y[np.isfinite(c.y)]
-    ax.hist(values, bins="auto", label=c.label)
+    ax.hist(values, bins="auto", label=c.label, color=c.color, alpha=c.alpha)
     if len(curves) > 1:
         warnings.append(f"Histogram shows one column: {c.label}. The other Y columns are ignored.")
     if spec.color_by:
@@ -240,6 +279,8 @@ def plot_bar(ax: Axes, curves: list[Curve], spec: PlotSpec) -> list[str]:
             yerr=c.yerr,
             capsize=2 if c.yerr is not None else 0,
             label=c.label,
+            color=c.color,
+            alpha=c.alpha,
         )
     if len(base) > 2000:
         warnings.append(f"{len(base):,} bars: a bar chart of this size is slow and hard to read.")
@@ -248,6 +289,17 @@ def plot_bar(ax: Axes, curves: list[Curve], spec: PlotSpec) -> list[str]:
     if spec.xerr:
         warnings.append("X error bars are not used for bar charts.")
     return warnings
+
+
+def _line_style(c: Curve) -> dict:
+    style = {}
+    if c.color:
+        style["color"] = c.color
+    if c.linestyle:
+        style["linestyle"] = c.linestyle
+    if c.marker:
+        style.update(marker=c.marker, markersize=3)
+    return style
 
 
 def _errorbars(ax: Axes, c: Curve, color) -> None:
@@ -485,8 +537,30 @@ def render(
     ``overlays`` are extra curves (formulas, fits) drawn on top with the same X;
     ``residuals`` (of a fit) go into a small panel under the plot.
     """
+    layer = Layer(df, spec, label, overlays=overlays, residuals=residuals)
+    return render_layers(fig, [layer], spec, max_points)
+
+
+# Several Y columns of one dataset (in a plot of several datasets) differ by these.
+_Y_LINESTYLES = ("-", "--", ":", "-.")
+_Y_MARKERS = ("o", "s", "^", "D", "v")
+
+
+def render_layers(
+    fig: Figure,
+    layers: Sequence[Layer],
+    spec: PlotSpec,
+    max_points: int = MAX_DISPLAY_POINTS,
+) -> RenderResult:
+    """Clear ``fig`` and draw one or more datasets on shared axes.
+
+    ``spec`` holds the settings of the whole plot (type, labels, limits, log, grid,
+    legend); each layer's own ``spec`` gives its columns. Layers with ``right`` go
+    on a second Y axis. With one layer the result is the same as :func:`render`.
+    """
     fig.clear()
     rax = None
+    residuals = next((ly.residuals for ly in layers if ly.residuals is not None), None)
     if residuals is not None and spec.plot_type in OVERLAY_TYPES:
         gs = fig.add_gridspec(2, 1, height_ratios=[3, 1])
         ax = fig.add_subplot(gs[0])
@@ -494,47 +568,134 @@ def render(
     else:
         ax = fig.add_subplot(111)
     result = RenderResult()
-
     if spec.plot_type not in PLOT_TYPES:
         raise ValueError(f"Unknown plot type {spec.plot_type!r}.")
-    used = (spec.x, spec.color_by, spec.z, spec.xerr, spec.yerr, *spec.ys)
-    missing = [c for c in used if c and c not in df.columns]
-    if missing:
-        raise ValueError(f"Column(s) not in the data: {', '.join(missing)}.")
-    if not spec.ys:
-        ax.text(0.5, 0.5, "Choose at least one Y column", ha="center", va="center")
+    multi = len(layers) > 1
+
+    def stop(text: str, warning: str | None = None) -> RenderResult:
+        if rax is not None:
+            rax.remove()
+        ax.text(0.5, 0.5, text, ha="center", va="center")
         ax.set_axis_off()
-        result.warnings.append("No Y column selected.")
-        return result
-    if spec.plot_type in XYZ_TYPES and not spec.z:
-        ax.text(0.5, 0.5, "Choose a Z column", ha="center", va="center")
-        ax.set_axis_off()
-        result.warnings.append(f"{spec.plot_type.capitalize()} needs a Z column.")
+        if warning:
+            result.warnings.append(warning)
         return result
 
-    uses_x = spec.plot_type not in NO_X_TYPES and spec.x is not None
-    curves, skipped = _make_curves(df, spec, label, uses_x)
-    result.warnings += skipped
-    if not curves:
-        ax.text(0.5, 0.5, "Nothing to plot", ha="center", va="center")
-        ax.set_axis_off()
-        return result
+    # layer, its spec as drawn, curves, (auto X label, auto Y label)
+    drawn: list[tuple[Layer, PlotSpec, list[Curve], tuple[str, str]]] = []
+    for ly in layers:
+        s = ly.spec
+        where = f"{ly.name}: " if multi else ""
+        used = (s.x, s.color_by, s.z, s.xerr, s.yerr, *s.ys)
+        missing = [c for c in used if c and c not in ly.df.columns]
+        if missing:
+            raise ValueError(f"{where}Column(s) not in the data: {', '.join(missing)}.")
+        if not s.ys:
+            if not multi:
+                return stop("Choose at least one Y column", "No Y column selected.")
+            result.warnings.append(f"{where}no Y column selected.")
+            continue
+        if spec.plot_type in XYZ_TYPES and not s.z:
+            return stop(
+                "Choose a Z column", f"{where}{spec.plot_type.capitalize()} needs a Z column."
+            )
+        if multi and s.color_by:
+            result.warnings.append(
+                f"{where}Color by is used only when one dataset is shown; "
+                "the datasets have their own colours."
+            )
+            s = s.with_changes(color_by=None)
+        uses_x = spec.plot_type not in NO_X_TYPES and s.x is not None
+        curves, skipped = _make_curves(ly.df, s, ly.label, uses_x)
+        result.warnings += [where + w for w in skipped]
+        if not curves:
+            continue
+        autos = _auto_labels(ly, s, curves, uses_x, spec)
+        for j, c in enumerate(curves):
+            if multi:
+                c.label = ly.name if len(curves) == 1 else f"{ly.name}: {c.label}"
+                if spec.plot_type in ("histogram", "bar"):
+                    c.alpha = 0.6
+            c.color = ly.color
+            c.linestyle = ly.linestyle
+            c.marker = ly.marker
+            if multi and j > 0:  # several Y of one dataset: same colour, other line/marker
+                if spec.plot_type == "scatter":
+                    c.marker = _Y_MARKERS[j % len(_Y_MARKERS)]
+                else:
+                    c.linestyle = _Y_LINESTYLES[j % len(_Y_LINESTYLES)]
+        drawn.append((ly, s, curves, autos))
+    if not drawn:
+        return stop("Nothing to plot")
 
-    result.n_points = sum(len(c.y) for c in curves)
+    all_curves = [c for _, _, cs, _ in drawn for c in cs]
+    result.n_points = sum(len(c.y) for c in all_curves)
     if spec.plot_type in DOWNSAMPLED_TYPES and result.n_points > max_points:
-        per_curve = max(2, max_points // len(curves))
-        curves = [_downsample_curve(c, per_curve) for c in curves]
-    result.n_shown = sum(len(c.y) for c in curves)
+        per_curve = max(2, max_points // len(all_curves))
+        drawn = [
+            (ly, s, [_downsample_curve(c, per_curve) for c in cs], a) for ly, s, cs, a in drawn
+        ]
+    result.n_shown = sum(len(c.y) for _, _, cs, _ in drawn for c in cs)
     if spec.plot_type == "histogram":
-        result.n_points = result.n_shown = len(curves[0].y)
+        result.n_points = result.n_shown = sum(len(cs[0].y) for _, _, cs, _ in drawn)
 
-    for msg in PLOT_TYPES[spec.plot_type](ax, curves, spec):
-        (result.notes if isinstance(msg, Note) else result.warnings).append(str(msg))
-    _draw_overlays(ax, spec, overlays, max_points, result)
-    _apply_axes(ax, spec, df, label, curves, uses_x, result)
+    ax2 = ax.twinx() if any(ly.right for ly, _, _, _ in drawn) else None
+    for ly, s, cs, _ in drawn:
+        target = ax2 if ly.right else ax
+        for msg in PLOT_TYPES[spec.plot_type](target, cs, s):
+            msg_text = (f"{ly.name}: " if multi else "") + str(msg)
+            if isinstance(msg, Note):
+                if msg_text not in result.notes:
+                    result.notes.append(msg_text)
+            elif msg_text not in result.warnings:
+                result.warnings.append(msg_text)
+        _draw_overlays(target, spec, ly.overlays, max_points, result)
+
+    # axis labels: typed ones win; else the datasets' own, if they agree
+    def agreed(values: list[str], axis: str) -> str:
+        if len(set(values)) > 1:
+            result.notes.append(
+                f"{axis} label: the datasets use different columns or units "
+                f"({', '.join(dict.fromkeys(values))}); the first dataset's label is used."
+            )
+        return values[0] if values else ""
+
+    auto_x = agreed([a[0] for _, _, _, a in drawn], "X")
+    left = [a[1] for ly, _, _, a in drawn if not ly.right]
+    right = [a[1] for ly, _, _, a in drawn if ly.right]
+    auto_y = agreed(left, "Y") if left else ""
+    left_curves = [c for ly, _, cs, _ in drawn if not ly.right for c in cs]
+    right_curves = [c for ly, _, cs, _ in drawn if ly.right for c in cs]
+    _apply_axes(ax, spec, left_curves or right_curves, auto_x, auto_y, result)
+    if ax2 is not None:
+        ax2.set_ylabel(agreed(right, "Right Y"))
+        _apply_y_scale(ax2, spec, right_curves, result, "right y")
+        _plain_numbers(ax2.yaxis)
+    if spec.legend:
+        handles, labels = ax.get_legend_handles_labels()
+        if ax2 is not None:
+            h2, l2 = ax2.get_legend_handles_labels()
+            handles, labels = handles + h2, labels + l2
+        if handles:
+            loc = spec.legend_loc if spec.legend_loc in LEGEND_LOCATIONS else "best"
+            (ax2 or ax).legend(handles, labels, loc=loc)
     if rax is not None:
         _draw_residuals(ax, rax, residuals, spec)
     return result
+
+
+def _auto_labels(
+    ly: Layer, s: PlotSpec, curves: list[Curve], uses_x: bool, spec: PlotSpec
+) -> tuple[str, str]:
+    """X and Y label of one dataset, as a plot of that dataset alone would have
+    (before the curves are renamed after the dataset)."""
+    if spec.plot_type == "histogram":
+        return curves[0].label, "Count"
+    auto_x = ly.label(s.x) if uses_x and s.x else "Row"
+    if uses_x and s.x and _tz_name(ly.df[s.x]):
+        auto_x += f" [{_tz_name(ly.df[s.x])}]"
+    single = len(curves) == 1 or spec.plot_type in XYZ_TYPES
+    return auto_x, curves[0].label if single else ""
 
 
 def _draw_residuals(ax: Axes, rax: Axes, res: Overlay, spec: PlotSpec) -> None:
@@ -647,19 +808,11 @@ def _make_curves(
 def _apply_axes(
     ax: Axes,
     spec: PlotSpec,
-    df: pd.DataFrame,
-    label: Callable[[str], str],
     curves: list[Curve],
-    uses_x: bool,
+    auto_x: str,
+    auto_y: str,
     result: RenderResult,
 ) -> None:
-    if spec.plot_type == "histogram":
-        auto_x, auto_y = curves[0].label, "Count"
-    else:
-        auto_x = label(spec.x) if uses_x and spec.x else "Row"
-        if uses_x and spec.x and _tz_name(df[spec.x]):
-            auto_x += f" [{_tz_name(df[spec.x])}]"
-        auto_y = curves[0].label if len(curves) == 1 or spec.plot_type in XYZ_TYPES else ""
     ax.set_xlabel(spec.xlabel or auto_x)
     ax.set_ylabel(spec.ylabel or auto_y)
     if spec.title:
@@ -671,16 +824,15 @@ def _apply_axes(
         ax.xaxis.set_major_locator(locator)
         ax.xaxis.set_major_formatter(date_formatter(locator))
 
-    for axis, log in (("x", spec.xlog), ("y", spec.ylog)):
-        if not log:
-            continue
-        data = _log_axis_data(curves, axis, spec.plot_type)
+    if spec.xlog:
+        data = _log_axis_data(curves, "x", spec.plot_type)
         if data is not None and not (data > 0).any():
-            result.warnings.append(f"Log scale on {axis}: no positive values; kept linear.")
-            continue
-        if data is not None and (data <= 0).any():
-            result.warnings.append(f"Log scale on {axis}: values <= 0 are not shown.")
-        (ax.set_xscale if axis == "x" else ax.set_yscale)("log")
+            result.warnings.append("Log scale on x: no positive values; kept linear.")
+        else:
+            if data is not None and (data <= 0).any():
+                result.warnings.append("Log scale on x: values <= 0 are not shown.")
+            ax.set_xscale("log")
+    _apply_y_scale(ax, spec, curves, result, "y")
 
     for axis in (ax.xaxis, ax.yaxis):
         _plain_numbers(axis)
@@ -691,8 +843,20 @@ def _apply_axes(
         ax.set_ylim(*spec.ylim)
     ax.set_axisbelow(True)  # grid lines behind the data (and hidden by heatmap cells)
     ax.grid(spec.grid)
-    if spec.legend and ax.get_legend_handles_labels()[0]:
-        ax.legend()
+
+
+def _apply_y_scale(
+    ax: Axes, spec: PlotSpec, curves: list[Curve], result: RenderResult, name: str
+) -> None:
+    if not spec.ylog or not curves:
+        return
+    data = _log_axis_data(curves, "y", spec.plot_type)
+    if data is not None and not (data > 0).any():
+        result.warnings.append(f"Log scale on {name}: no positive values; kept linear.")
+        return
+    if data is not None and (data <= 0).any():
+        result.warnings.append(f"Log scale on {name}: values <= 0 are not shown.")
+    ax.set_yscale("log")
 
 
 def _log_axis_data(curves: list[Curve], axis: str, plot_type: str) -> np.ndarray | None:

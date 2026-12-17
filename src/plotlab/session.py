@@ -2,19 +2,24 @@
 
 A session stores *how* to make the plot, never the data:
 
-* the data file (absolute path and path relative to the session file),
-* the import options and hidden columns,
-* the plot settings (column mapping, plot type, axes),
-* the formula (text, mode, edited aliases, parameters) and its curve settings,
-* the formula columns as definitions (formula, parameters, aliases, unit),
-* the fit settings (fitted parameters, bounds, range) and the last fit result
-  (values, standard errors, R², RMSE) for comparison.
+* the settings of the whole plot (plot type, axes, title, grid, legend),
+* which dataset is active, and for each dataset (file) in the plot:
+
+  * the data file (absolute path and path relative to the session file),
+  * the import options and hidden columns,
+  * the column mapping (X, Y, error columns, ...),
+  * the display settings (label, colour, line style, marker, visible, Y axis),
+  * the formula (text, mode, edited aliases, parameters) and its curve settings,
+  * the formula columns as definitions (formula, parameters, aliases, unit),
+  * the fit settings (fitted parameters, bounds, range) and the last fit result
+    (values, standard errors, R², RMSE) for comparison.
 
 Formula columns and the fit are computed again when the session is loaded.
 
-Files are named ``*.plotlab.json`` and carry ``"version": 1``. A file with a newer
-version, broken JSON or the wrong content raises :class:`SessionError` with a
-message meant for the user.
+Files are named ``*.plotlab.json``. Version 2 holds a list of datasets; version 1
+(one file, PlotLab Phase 4a) is still read and becomes one dataset. A file with a
+newer version, broken JSON or the wrong content raises :class:`SessionError` with
+a message meant for the user.
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -30,13 +36,14 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pandas as pd
 
-from plotlab.loaders import ImportOptions
-from plotlab.plotting import MAPPING_FIELDS, PlotSpec
+from plotlab.gui.controller import LINESTYLES, MARKERS, Y_AXES
+from plotlab.loaders import ImportOptions, LoadError
+from plotlab.plotting import LEGEND_LOCATIONS, MAPPING_FIELDS, PlotSpec
 
 if TYPE_CHECKING:
-    from plotlab.gui.controller import PlotController
+    from plotlab.gui.controller import Dataset, PlotController
 
-VERSION = 1
+VERSION = 2
 SUFFIX = ".plotlab.json"
 APP = "PlotLab"
 
@@ -50,30 +57,46 @@ class SessionError(Exception):
 
 def session_state(ctl: PlotController, session_path: str | Path | None = None) -> dict:
     """Everything needed to rebuild the current view, as JSON-ready data."""
-    data = None
-    if ctl.path is not None:
-        absolute = Path(ctl.path).resolve()
-        relative = None
-        if session_path is not None:
-            try:
-                relative = Path(
-                    os.path.relpath(absolute, Path(session_path).resolve().parent)
-                ).as_posix()
-            except ValueError:  # another drive on Windows
-                relative = None
-        data = {"path": str(absolute), "relative": relative, "format": ctl.loaded.meta.format}
-
-    fc, ft = ctl.formula, ctl.fit
+    shown = ctl.loaded_datasets
+    plot = ctl.spec.to_dict()
     return {
         "app": APP,
         "version": VERSION,
-        "data": data,
+        "plot": {k: v for k, v in plot.items() if k not in MAPPING_FIELDS},
+        "active": shown.index(ctl.active) if ctl.active in shown else 0,
+        "datasets": [dataset_state(ds, session_path) for ds in shown],
+    }
+
+
+def dataset_state(ds: Dataset, session_path: str | Path | None = None) -> dict:
+    """One dataset: file, import, mapping, display, formula, fit."""
+    absolute = Path(ds.path).resolve()
+    relative = None
+    if session_path is not None:
+        try:
+            relative = Path(
+                os.path.relpath(absolute, Path(session_path).resolve().parent)
+            ).as_posix()
+        except ValueError:  # another drive on Windows
+            relative = None
+    spec = ds.spec.to_dict()
+    fc, ft = ds.formula, ds.fit
+    return {
+        "data": {"path": str(absolute), "relative": relative, "format": ds.loaded.meta.format},
         "import": {
-            "options": ctl.options.to_dict() if ctl.options is not None else None,
-            "hidden_columns": list(ctl.hidden),
-            "show_empty": ctl.show_empty,
+            "options": ds.options.to_dict() if ds.options is not None else None,
+            "hidden_columns": list(ds.hidden),
+            "show_empty": ds.show_empty,
         },
-        "plot": ctl.spec.to_dict(),
+        "mapping": {k: spec[k] for k in MAPPING_FIELDS},
+        "display": {
+            "name": ds.name,
+            "color": ds.color,
+            "linestyle": ds.linestyle,
+            "marker": ds.marker,
+            "visible": ds.visible,
+            "y_axis": ds.y_axis,
+        },
         "formula": {
             "text": fc.text,
             "mode": fc.mode,
@@ -144,6 +167,7 @@ MAX_PARAMS = 200  # parameters, bounds, fit values
 MAX_FORMULA_COLUMNS = 200
 MAX_ROWS = 10**9
 MAX_ABS = 1e300
+MAX_DATASETS = 20  # the controller has the same limit
 
 
 class _Invalid(Exception):
@@ -168,7 +192,12 @@ def _kind(v) -> str:
     return type(v).__name__
 
 
-def _text(max_len: int = MAX_NAME, null: bool = False, choices: tuple[str, ...] = ()):
+def _text(
+    max_len: int = MAX_NAME,
+    null: bool = False,
+    choices: tuple[str, ...] = (),
+    pattern: str | None = None,
+):
     def check(v, where):
         if v is None and null:
             return None
@@ -178,6 +207,8 @@ def _text(max_len: int = MAX_NAME, null: bool = False, choices: tuple[str, ...] 
             raise _Invalid(where, f"text longer than {max_len} characters")
         if choices and v not in choices:
             raise _Invalid(where, f"expected one of {', '.join(map(repr, choices))}")
+        if pattern and not re.fullmatch(pattern, v):
+            raise _Invalid(where, "not in the expected form")
         return v
 
     return check
@@ -301,123 +332,201 @@ _OPTIONS = _record(
     null=True,
 )
 
-_SCHEMA = _record(
+_DATA = _record(
     {
-        "app": _text(20),
-        "version": _integer(1, VERSION),
-        "saved": _text(64, null=True),
-        "data": _record(
+        "path": _text(MAX_PATH, null=True),
+        "relative": _text(MAX_PATH, null=True),
+        "format": _text(50, null=True),
+    },
+    null=True,
+)
+_IMPORT = _record(
+    {
+        "options": _OPTIONS,
+        "hidden_columns": _NAMES,
+        "show_empty": _boolean,
+    }
+)
+_MAPPING_PART = {
+    "x": _text(MAX_NAME, null=True),
+    "ys": _NAMES,
+    "color_by": _text(MAX_NAME, null=True),
+    "z": _text(MAX_NAME, null=True),
+    "xerr": _text(MAX_NAME, null=True),
+    "yerr": _text(MAX_NAME, null=True),
+}
+_GLOBAL_PART = {
+    "plot_type": _text(50),
+    "levels": _integer(1, 1000),
+    "title": _text(MAX_LABEL),
+    "xlabel": _text(MAX_LABEL),
+    "ylabel": _text(MAX_LABEL),
+    "xlog": _boolean,
+    "ylog": _boolean,
+    "xlim": _LIMITS,
+    "ylim": _LIMITS,
+    "grid": _boolean,
+    "legend": _boolean,
+    "legend_loc": _text(20, choices=LEGEND_LOCATIONS),
+}
+_FORMULA = _record(
+    {
+        "text": _text(MAX_TEXT),
+        "mode": _text(10, choices=("latex", "text")),
+        "aliases": _mapping(_NAME, MAX_COLUMNS),
+        "parameters": _list(
+            _record(
+                {"name": _NAME, "value": _number(), "min": _number(), "max": _number()},
+                required=("name", "value", "min", "max"),
+            ),
+            MAX_PARAMS,
+        ),
+        "curve": _record(
             {
-                "path": _text(MAX_PATH, null=True),
-                "relative": _text(MAX_PATH, null=True),
-                "format": _text(50, null=True),
+                "show": _boolean,
+                "on_grid": _boolean,
+                "grid_points": _integer(2, 100_000),
+            }
+        ),
+        "columns": _list(
+            _record(
+                {
+                    "name": _NAME,
+                    "unit": _text(MAX_LABEL, null=True),
+                    "text": _text(MAX_TEXT),
+                    "mode": _text(10, choices=("latex", "text")),
+                    "parameters": _PARAMS,
+                    "aliases": _mapping(_NAME, MAX_COLUMNS),
+                },
+                required=("name", "text"),
+            ),
+            MAX_FORMULA_COLUMNS,
+        ),
+    }
+)
+_FIT = _record(
+    {
+        "fixed": _list(_NAME, MAX_PARAMS),
+        "bounds": _mapping(_LIMITS, MAX_PARAMS),
+        "range_by": _text(10, choices=("x", "rows")),
+        "x_range": _list(_x_value, 2, length=2),
+        "row_range": _list(_ROW, 2, length=2),
+        "show_fit": _boolean,
+        "show_residuals": _boolean,
+        "result": _record(
+            {
+                "target": _text(MAX_NAME, null=True),
+                "fitted": _list(_NAME, MAX_PARAMS),
+                "values": _mapping(_number(null=True), MAX_PARAMS),
+                "stderr": _mapping(_number(null=True), MAX_PARAMS),
+                "r_squared": _number(null=True),
+                "rmse": _number(null=True),
+                "n_points": _integer(0, MAX_ROWS),
+                "warnings": _list(_text(MAX_LABEL), 100),
             },
             null=True,
         ),
-        "import": _record(
-            {
-                "options": _OPTIONS,
-                "hidden_columns": _NAMES,
-                "show_empty": _boolean,
-            }
-        ),
-        "plot": _record(
-            {
-                "plot_type": _text(50),
-                "x": _text(MAX_NAME, null=True),
-                "ys": _NAMES,
-                "color_by": _text(MAX_NAME, null=True),
-                "z": _text(MAX_NAME, null=True),
-                "xerr": _text(MAX_NAME, null=True),
-                "yerr": _text(MAX_NAME, null=True),
-                "levels": _integer(1, 1000),
-                "title": _text(MAX_LABEL),
-                "xlabel": _text(MAX_LABEL),
-                "ylabel": _text(MAX_LABEL),
-                "xlog": _boolean,
-                "ylog": _boolean,
-                "xlim": _LIMITS,
-                "ylim": _LIMITS,
-                "grid": _boolean,
-                "legend": _boolean,
-            }
-        ),
-        "formula": _record(
-            {
-                "text": _text(MAX_TEXT),
-                "mode": _text(10, choices=("latex", "text")),
-                "aliases": _mapping(_NAME, MAX_COLUMNS),
-                "parameters": _list(
-                    _record(
-                        {"name": _NAME, "value": _number(), "min": _number(), "max": _number()},
-                        required=("name", "value", "min", "max"),
-                    ),
-                    MAX_PARAMS,
-                ),
-                "curve": _record(
-                    {
-                        "show": _boolean,
-                        "on_grid": _boolean,
-                        "grid_points": _integer(2, 100_000),
-                    }
-                ),
-                "columns": _list(
-                    _record(
-                        {
-                            "name": _NAME,
-                            "unit": _text(MAX_LABEL, null=True),
-                            "text": _text(MAX_TEXT),
-                            "mode": _text(10, choices=("latex", "text")),
-                            "parameters": _PARAMS,
-                            "aliases": _mapping(_NAME, MAX_COLUMNS),
-                        },
-                        required=("name", "text"),
-                    ),
-                    MAX_FORMULA_COLUMNS,
-                ),
-            }
-        ),
-        "fit": _record(
-            {
-                "fixed": _list(_NAME, MAX_PARAMS),
-                "bounds": _mapping(_LIMITS, MAX_PARAMS),
-                "range_by": _text(10, choices=("x", "rows")),
-                "x_range": _list(_x_value, 2, length=2),
-                "row_range": _list(_ROW, 2, length=2),
-                "show_fit": _boolean,
-                "show_residuals": _boolean,
-                "result": _record(
-                    {
-                        "target": _text(MAX_NAME, null=True),
-                        "fitted": _list(_NAME, MAX_PARAMS),
-                        "values": _mapping(_number(null=True), MAX_PARAMS),
-                        "stderr": _mapping(_number(null=True), MAX_PARAMS),
-                        "r_squared": _number(null=True),
-                        "rmse": _number(null=True),
-                        "n_points": _integer(0, MAX_ROWS),
-                        "warnings": _list(_text(MAX_LABEL), 100),
-                    },
-                    null=True,
-                ),
-            }
-        ),
+    }
+)
+_DISPLAY = _record(
+    {
+        "name": _text(MAX_NAME),
+        "color": _text(7, null=True, pattern=r"#[0-9a-fA-F]{6}"),
+        "linestyle": _text(4, choices=tuple(LINESTYLES.values())),
+        "marker": _text(2, choices=tuple(MARKERS.values())),
+        "visible": _boolean,
+        "y_axis": _text(5, choices=Y_AXES),
+    }
+)
+
+# version 1 (Phase 4a): one file, mapping and plot settings together in "plot"
+_SCHEMA_V1 = _record(
+    {
+        "app": _text(20),
+        "version": _integer(1, 1),
+        "saved": _text(64, null=True),
+        "data": _DATA,
+        "import": _IMPORT,
+        "plot": _record({**_GLOBAL_PART, **_MAPPING_PART}),
+        "formula": _FORMULA,
+        "fit": _FIT,
     },
     required=("app", "version", "import", "plot", "formula", "fit"),
 )
 
+# version 2: the plot's settings, the active dataset and a list of datasets
+_SCHEMA = _record(
+    {
+        "app": _text(20),
+        "version": _integer(2, 2),
+        "saved": _text(64, null=True),
+        "plot": _record(_GLOBAL_PART),
+        "active": _integer(0, MAX_DATASETS - 1),
+        "datasets": _list(
+            _record(
+                {
+                    "data": _DATA,
+                    "import": _IMPORT,
+                    "mapping": _record(_MAPPING_PART),
+                    "display": _DISPLAY,
+                    "formula": _FORMULA,
+                    "fit": _FIT,
+                },
+                required=("data", "import", "mapping", "formula", "fit"),
+            ),
+            MAX_DATASETS,
+        ),
+    },
+    required=("app", "version", "plot", "datasets"),
+)
+
+
+def upgrade_v1(state: dict) -> dict:
+    """A checked version 1 session as version 2: one dataset."""
+    plot = state["plot"]
+    return {
+        "app": APP,
+        "version": VERSION,
+        "saved": state.get("saved"),
+        "plot": {k: v for k, v in plot.items() if k not in MAPPING_FIELDS},
+        "active": 0,
+        "datasets": [
+            {
+                "data": state.get("data"),
+                "import": state["import"],
+                "mapping": {k: v for k, v in plot.items() if k in MAPPING_FIELDS},
+                "display": {},
+                "formula": state["formula"],
+                "fit": state["fit"],
+            }
+        ],
+    }
+
 
 def validate(state, name: str = "session") -> dict:
-    """Check types and ranges of a session; returns a cleaned copy (unknown keys dropped).
+    """Check types and ranges of a session; returns a cleaned version 2 copy (unknown
+    keys dropped; a version 1 session becomes one dataset).
 
     Raises SessionError naming the JSON path of the first problem, e.g.
-    ``/formula/parameters/0/value``.
+    ``/datasets/0/formula/parameters/0/value``.
     """
+    version = state.get("version") if isinstance(state, dict) else None
     try:
-        return _SCHEMA(state, "")
+        if version == 1:
+            return upgrade_v1(_SCHEMA_V1(state, ""))
+        checked = _SCHEMA(state, "")
     except _Invalid as e:
         raise SessionError(
             f"{name} is damaged at {e.where or '/'}: {e.problem}. Nothing was changed."
         ) from None
+    if not checked["datasets"]:
+        raise SessionError(f"{name} has no data file. Nothing was changed.")
+    if checked.get("active", 0) >= len(checked["datasets"]):
+        raise SessionError(
+            f"{name} is damaged at /active: there are only {len(checked['datasets'])} "
+            "datasets. Nothing was changed."
+        )
+    return checked
 
 
 # ---------------------------------------------------------------- reading
@@ -455,14 +564,20 @@ def read_session(path: str | Path) -> dict:
         )
     if version < 1:
         raise SessionError(f"{path.name}: unknown session version {version}.")
-    for key in ("import", "plot", "formula", "fit"):
+    parts = ("import", "plot", "formula", "fit") if version == 1 else ("plot",)
+    for key in parts:
         if not isinstance(state.get(key), dict):
             raise SessionError(f"{path.name} is incomplete: the {key!r} part is missing.")
     return validate(state, path.name)
 
 
 def data_candidates(state: dict, session_path: str | Path) -> list[Path]:
-    """Where the data file may be: the absolute path, then next to the session."""
+    """Where a data file may be: the absolute path, then next to the session.
+
+    ``state`` is one dataset of a session, or a whole session (its first dataset).
+    """
+    if "datasets" in state:
+        state = state["datasets"][0] if state["datasets"] else {}
     data = state.get("data") or {}
     out = []
     try:
@@ -475,8 +590,23 @@ def data_candidates(state: dict, session_path: str | Path) -> list[Path]:
     return out
 
 
+def find_data_files(state: dict, session_path: str | Path) -> list[Path | None]:
+    """The data file of each dataset of a checked session (None: not found)."""
+    return [find_data_file(d, session_path) for d in state["datasets"]]
+
+
+def dataset_name(dstate: dict) -> str:
+    """How a dataset of a session is called in messages: its label or file name."""
+    name = (dstate.get("display") or {}).get("name")
+    if name:
+        return name
+    path = (dstate.get("data") or {}).get("path") or ""
+    return Path(path).name or "(no file)"
+
+
 def find_data_file(state: dict, session_path: str | Path) -> Path | None:
-    """The data file of the session, or None if it is in neither place."""
+    """The data file of a dataset (or of the first dataset of a session), or None
+    if it is in neither place."""
     for p in data_candidates(state, session_path):
         try:
             if p.is_file():
@@ -493,42 +623,104 @@ def find_data_file(state: dict, session_path: str | Path) -> Path | None:
 class Restored:
     """What happened while a session was applied."""
 
-    data_path: Path
+    data_paths: list[Path]
     warnings: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)  # datasets without a data file
+
+    @property
+    def data_path(self) -> Path:
+        return self.data_paths[0]
 
 
-def apply_session(ctl: PlotController, state: dict, data_path: str | Path) -> Restored:
-    """Open ``data_path`` and restore the session ``state`` on ``ctl``.
+def apply_session(
+    ctl: PlotController,
+    state: dict,
+    data_paths: str | Path | list[str | Path | None],
+) -> Restored:
+    """Open the data files and restore the session ``state`` on ``ctl``.
 
+    ``data_paths``: one path per dataset of the session (None: skip that dataset,
+    with a warning); a single path for a session with one dataset.
     ``state`` is checked with :func:`validate` first (SessionError if damaged).
-    What no longer fits the file (missing columns, rows) is left out with a
-    warning. A part (plot, formula, formula columns, fit) that cannot be restored
-    is left at its defaults with a warning. Raises LoadError if the data file
-    cannot be read at all.
+    What no longer fits a file (missing columns, rows) is left out with a warning.
+    A part (plot settings; per dataset: formula columns, mapping, display, formula,
+    fit) that cannot be restored is left at its defaults with a warning. A data
+    file that cannot be read is skipped with a warning; if none can be read,
+    LoadError is raised and ``ctl`` is unchanged.
     """
+    from plotlab.gui.controller import Dataset
+
     state = validate(state)
-    out = Restored(Path(data_path))
-    warn = out.warnings.append
-    _apply_import(ctl, state["import"], data_path, warn)
-    parts = (
-        ("formula columns", _apply_formula_columns, _reset_formula_columns),
-        ("plot settings", _apply_plot, _reset_plot),
-        ("formula", _apply_formula, _reset_formula),
-        ("fit", _apply_fit, _reset_fit),
-    )
-    for label, apply, reset in parts:
-        try:
-            apply(ctl, state, warn)
-        except Exception as e:  # noqa: BLE001 - one damaged part must not stop the rest
-            warn(f"The {label} could not be restored ({type(e).__name__}: {e}); defaults are used.")
+    dstates = state["datasets"]
+    if isinstance(data_paths, str | Path):
+        data_paths = [data_paths] + [None] * (len(dstates) - 1)
+    if len(data_paths) != len(dstates):
+        raise ValueError("One data path (or None) is needed per dataset.")
+    multi = len(dstates) > 1
+    out = Restored([Path(p) for p in data_paths if p is not None])
+    old = (ctl.datasets, ctl._active, ctl._globals)
+    try:
+        _section(out.warnings.append, "plot settings", _apply_globals, _reset_globals, ctl, state)
+        made: list[tuple[int, Dataset]] = []
+        for i, (dstate, path) in enumerate(zip(dstates, data_paths, strict=True)):
+            name = dataset_name(dstate)
+            prefix = f"{name}: " if multi else ""
+
+            def warn(text: str, prefix: str = prefix) -> None:
+                out.warnings.append(prefix + text)
+
+            if path is None:
+                out.skipped.append(name)
+                out.warnings.append(f"{name} was left out: its data file was not found.")
+                continue
+            ds = Dataset(ctl)
             try:
-                reset(ctl)
-            except Exception:  # noqa: BLE001
-                pass
+                _apply_import(ds, dstate["import"], path, warn)
+            except LoadError as e:
+                if not multi:
+                    raise
+                out.skipped.append(name)
+                out.warnings.append(f"{name} was left out: {e}")
+                continue
+            for label, apply, reset in _DATASET_PARTS:
+                _section(warn, label, apply, reset, ds, dstate)
+            made.append((i, ds))
+        if not made:
+            raise LoadError("None of the data files of the session could be opened.")
+        ctl.datasets = [ds for _, ds in made]
+        wanted = state.get("active", 0)
+        ctl._active = next((k for k, (i, _) in enumerate(made) if i == wanted), 0)
+        ctl.spec = ctl.spec  # the shared settings as the active dataset sees them
+    except BaseException:
+        ctl.datasets, ctl._active, ctl._globals = old
+        raise
     return out
 
 
-def _apply_import(ctl, imp: dict, data_path, warn) -> None:
+def _section(warn, label: str, apply, reset, target, state: dict) -> None:
+    try:
+        apply(target, state, warn)
+    except Exception as e:  # noqa: BLE001 - one damaged part must not stop the rest
+        warn(f"The {label} could not be restored ({type(e).__name__}: {e}); defaults are used.")
+        try:
+            reset(target)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _apply_globals(ctl, state: dict, warn) -> None:
+    spec = PlotSpec.from_dict(state["plot"])
+    if spec.plot_type not in _plot_types():
+        warn(f"Unknown plot type {spec.plot_type!r}; line is used.")
+        spec = spec.with_changes(plot_type="line")
+    ctl._globals = spec
+
+
+def _reset_globals(ctl) -> None:
+    ctl._globals = PlotSpec()
+
+
+def _apply_import(ds, imp: dict, data_path, warn) -> None:
     options = None
     if imp.get("options"):
         try:
@@ -541,7 +733,7 @@ def _apply_import(ctl, imp: dict, data_path, warn) -> None:
             warn(f"The saved import settings could not be used ({e}); detected ones are used.")
     hidden = tuple(imp.get("hidden_columns") or ())
     try:
-        result = ctl.open(data_path, options=options, hidden=hidden)
+        result = ds.open(data_path, options=options, hidden=hidden, new_plot=False)
     except Exception as e:  # noqa: BLE001 - try again with the detected settings
         if options is None:
             raise
@@ -549,17 +741,17 @@ def _apply_import(ctl, imp: dict, data_path, warn) -> None:
             f"The saved import settings do not fit the file any more ({e}); "
             "the detected settings are used instead."
         )
-        result = ctl.open(data_path, hidden=hidden)
+        result = ds.open(data_path, hidden=hidden, new_plot=False)
     for w in result.warnings:
         warn(w)
-    ctl.show_empty = bool(imp.get("show_empty", False))
+    ds.show_empty = bool(imp.get("show_empty", False))
 
 
-def _apply_formula_columns(ctl, state: dict, warn) -> None:
+def _apply_formula_columns(ds, dstate: dict, warn) -> None:
     from plotlab.gui.formula_controller import FormulaColumn
 
-    fc = ctl.formula
-    before = set(ctl.loaded.data.columns)
+    fc = ds.formula
+    before = set(ds.loaded.data.columns)
     fc.columns_made = [
         FormulaColumn(
             c["name"],
@@ -569,52 +761,61 @@ def _apply_formula_columns(ctl, state: dict, warn) -> None:
             dict(c.get("parameters") or {}),
             dict(c.get("aliases") or {}),
         )
-        for c in state["formula"].get("columns") or []
+        for c in dstate["formula"].get("columns") or []
     ]
     for w in fc.reapply_columns():
         warn(w)
-    made = set(ctl.loaded.data.columns) - before
+    made = set(ds.loaded.data.columns) - before
     fc.columns_made = [c for c in fc.columns_made if c.name in made]
 
 
-def _reset_formula_columns(ctl) -> None:
-    fc = ctl.formula
+def _reset_formula_columns(ds) -> None:
+    fc = ds.formula
     for c in list(fc.columns_made):
-        if c.name in ctl.loaded.data.columns:
+        if c.name in ds.loaded.data.columns:
             fc.remove_column(c.name)
     fc.columns_made = []
 
 
-def _apply_plot(ctl, state: dict, warn) -> None:
-    spec = PlotSpec.from_dict(state["plot"])
-    columns = set(ctl.loaded.data.columns)
+def _apply_mapping(ds, dstate: dict, warn) -> None:
+    mapping = PlotSpec.from_dict(dstate["mapping"])
+    spec = ds.spec.with_changes(**{k: getattr(mapping, k) for k in MAPPING_FIELDS})
+    columns = set(ds.loaded.data.columns)
     wanted = _mapping_columns(spec)
     missing = [c for c in wanted if c not in columns]
-    hidden_now = columns - set(ctl.columns())
+    hidden_now = columns - set(ds.columns())
     if missing:
         warn(f"Not in the file any more, left out of the plot: {', '.join(missing)}.")
-    if spec.plot_type not in _plot_types():
-        warn(f"Unknown plot type {spec.plot_type!r}; line is used.")
-        spec = spec.with_changes(plot_type="line")
-    shown = ctl._keep_valid(spec)
+    shown = ds._keep_valid(spec)
     lost_to_hiding = [c for c in wanted if c in columns and c in hidden_now]
     if lost_to_hiding:
         warn(f"Hidden by the import settings, left out of the plot: {', '.join(lost_to_hiding)}.")
     if spec.ys and not shown.ys:
-        shown = ctl._mapping_only(shown)
+        shown = ds._mapping_only(shown)
         warn("None of the saved Y columns is left; the default columns are shown.")
-    ctl.spec = shown
+    ds._mapping = {k: getattr(shown, k) for k in MAPPING_FIELDS}
 
 
-def _reset_plot(ctl) -> None:
-    ctl.spec = ctl.default_spec()
+def _reset_mapping(ds) -> None:
+    d = ds.default_spec(ds.spec)
+    ds._mapping = {k: getattr(d, k) for k in MAPPING_FIELDS}
 
 
-def _apply_formula(ctl, state: dict, warn) -> None:
+def _apply_display(ds, dstate: dict, warn) -> None:
+    display = dstate.get("display") or {}
+    ds.set_display(**display)
+
+
+def _reset_display(ds) -> None:
+    ds.name, ds.color, ds.linestyle, ds.marker = "", None, "-", ""
+    ds.visible, ds.y_axis = True, "left"
+
+
+def _apply_formula(ds, dstate: dict, warn) -> None:
     from plotlab.gui.formula_controller import ROW, Parameter
 
-    fc, fst = ctl.formula, state["formula"]
-    columns = set(ctl.loaded.data.columns)
+    fc, fst = ds.formula, dstate["formula"]
+    columns = set(ds.loaded.data.columns)
     fc.alias_edits = {}
     for col, alias in (fst.get("aliases") or {}).items():
         if col in columns:
@@ -634,16 +835,16 @@ def _apply_formula(ctl, state: dict, warn) -> None:
         warn(f"The saved formula has a problem now: {fc.error}")
 
 
-def _reset_formula(ctl) -> None:
-    fc = ctl.formula
+def _reset_formula(ds) -> None:
+    fc = ds.formula
     fc.alias_edits, fc.params = {}, {}
     fc.show_curve, fc.on_grid, fc.grid_points = False, False, 1000
     fc.set_formula("", "latex")
 
 
-def _apply_fit(ctl, state: dict, warn) -> None:
-    ft, fit = ctl.fit, state["fit"]
-    _reset_fit(ctl)
+def _apply_fit(ds, dstate: dict, warn) -> None:
+    ft, fit = ds.fit, dstate["fit"]
+    _reset_fit(ds)
     ft.fixed = set(fit.get("fixed") or [])
     ft.bounds = {
         name: (-np.inf if lo is None else lo, np.inf if hi is None else hi)
@@ -654,14 +855,14 @@ def _apply_fit(ctl, state: dict, warn) -> None:
     ft.range_by = fit.get("range_by", "x")
     ft.x_range = tuple(_x_from_json(v) for v in (fit.get("x_range") or [None, None]))
     rows = list(fit.get("row_range") or [None, None])
-    n = len(ctl.loaded.data)
+    n = len(ds.loaded.data)
     if any(v is not None and v > n for v in rows):
         warn(f"The saved fit rows go beyond the {n} rows of the file; they were cut to {n}.")
         rows = [None if v is None else min(v, n) for v in rows]
     ft.row_range = tuple(rows)
 
     saved = fit.get("result")
-    if saved and ctl.formula.parsed is not None:
+    if saved and ds.formula.parsed is not None:
         r = ft.run()
         if not r.ok:
             warn(f"The saved fit could not be repeated: {r.message}")
@@ -674,13 +875,24 @@ def _apply_fit(ctl, state: dict, warn) -> None:
                 )
 
 
-def _reset_fit(ctl) -> None:
-    ft = ctl.fit
+def _reset_fit(ds) -> None:
+    ft = ds.fit
     ft.result, ft._key = None, None
     ft.fixed, ft.bounds = set(), {}
     ft.show_fit, ft.show_residuals = True, False
     ft.range_by = "x"
     ft.clear_range()
+
+
+# The parts of a dataset, restored in this order (formula columns first: the
+# mapping and the formula may use them).
+_DATASET_PARTS = (
+    ("formula columns", _apply_formula_columns, _reset_formula_columns),
+    ("column mapping", _apply_mapping, _reset_mapping),
+    ("display settings", _apply_display, _reset_display),
+    ("formula", _apply_formula, _reset_formula),
+    ("fit", _apply_fit, _reset_fit),
+)
 
 
 # ---------------------------------------------------------------- helpers

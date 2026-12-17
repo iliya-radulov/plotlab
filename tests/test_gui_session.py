@@ -226,11 +226,13 @@ def test_damaged_session_ends_in_the_error_dialog(win, data, tmp_path, monkeypat
     assert win.open_path(data)
     assert win.save_session_as(tmp_path / "ok")
     state = json.loads((tmp_path / "ok.plotlab.json").read_text())
-    state["formula"]["parameters"] = [{"name": "A", "value": 10**400, "min": 0, "max": 1}]
+    state["datasets"][0]["formula"]["parameters"] = [
+        {"name": "A", "value": 10**400, "min": 0, "max": 1}
+    ]
     bad = tmp_path / "bad.plotlab.json"
     bad.write_text(json.dumps(state))
     assert not win.open_session(bad)
-    assert "/formula/parameters/0/value" in win.errors[-1][1]
+    assert "/datasets/0/formula/parameters/0/value" in win.errors[-1][1]
 
     # anything unexpected still ends in the dialog, and the window keeps working
     from plotlab import session as sess
@@ -247,3 +249,125 @@ def test_damaged_session_ends_in_the_error_dialog(win, data, tmp_path, monkeypat
     assert "Traceback" not in win.errors[-1][1]
     win.replot()
     assert win.ctl.loaded is not None
+
+
+# ---------------------------------------------------------------- several files
+
+
+def _scans(tmp_path, n=3):
+    import numpy as np
+    import pandas as pd
+
+    x = np.linspace(10, 80, 200)
+    out = []
+    for i in range(n):
+        p = tmp_path / f"scan{i + 1}.csv"
+        y = 100 + 50 * np.exp(-((x - 30 - 5 * i) ** 2) / 4)
+        pd.DataFrame({"2theta (deg)": x, "I (counts)": y}).to_csv(p, index=False)
+        out.append(p)
+    return out
+
+
+def test_several_files_in_the_window(win, tmp_path):
+    from PySide6.QtCore import Qt
+
+    a, b, c = _scans(tmp_path)
+    assert win.open_path(a)
+    assert win.add_path(b) and win.add_path(c)
+    panel = win.datasets_panel
+    assert panel.list.count() == 3 and panel.list.currentRow() == 2
+    assert win.windowTitle() == "PlotLab: scan3.csv*"
+    win.replot()
+    assert len(win.figure.axes[0].get_lines()) == 3
+
+    # hide the second
+    panel.list.item(1).setCheckState(Qt.CheckState.Unchecked)
+    win.replot()
+    assert win.ctl.datasets[1].visible is False
+    assert len(win.figure.axes[0].get_lines()) == 2
+
+    # each dataset has its own formula; the tabs follow the active one
+    win.formula_panel.input.setText("y = a x")
+    win.formula_panel.parse_now()
+    panel.list.setCurrentRow(0)
+    assert win.ctl.active_index == 0 and win.formula_panel.fc is win.ctl.formula
+    assert win.formula_panel.input.text() == ""
+    panel.list.setCurrentRow(2)
+    assert win.formula_panel.input.text() == "y = a x"
+
+    # look of a dataset
+    panel.ask_color = lambda current: "#123456"
+    panel.color_btn.click()
+    panel.y_axis.setCurrentIndex(panel.y_axis.findData("right"))
+    panel.label_edit.setText("hot")
+    panel.label_edit.editingFinished.emit()
+    assert win.ctl.datasets[2].color == "#123456" and win.ctl.datasets[2].y_axis == "right"
+    assert win.ctl.datasets[2].name == "hot"
+    win.replot()
+    assert len(win.figure.axes) == 2  # the right-hand axis
+
+    # move up, remove
+    panel.move_active(-1)
+    assert [d.label_text for d in win.ctl.datasets] == ["scan1.csv", "hot", "scan2.csv"]
+    panel.remove_active()
+    assert [d.label_text for d in win.ctl.datasets] == ["scan1.csv", "scan2.csv"]
+
+    # session round trip and export
+    assert win.save_session_as(tmp_path / "multi")
+    other = make_window(tmp_path)
+    try:
+        assert other.open_session(tmp_path / "multi.plotlab.json")
+        assert [d.label_text for d in other.ctl.datasets] == ["scan1.csv", "scan2.csv"]
+        assert other.datasets_panel.list.count() == 2
+        assert other.ctl.datasets[1].visible is False
+        assert not other.is_modified() and other.errors == []
+        out = tmp_path / "out"
+        out.mkdir()
+        assert other.export_data(out, ex.CsvOptions(datasets="each"))
+        assert sorted(p.name for p in out.iterdir()) == ["scan1.csv"]  # the visible one
+        assert other.export_plot(tmp_path / "multi.png", ex.FigureOptions(5, 4, "cm", 100))
+    finally:
+        other.close()
+
+
+def test_mixed_x_refused_in_the_window(win, tmp_path, fx):
+    (a,) = _scans(tmp_path, 1)
+    assert win.open_path(a)
+    assert not win.add_path(fx("daily_prices.parquet"))
+    assert "cannot share one X axis" in win.errors[-1][1]
+    assert win.datasets_panel.list.count() == 1
+
+
+def test_missing_file_of_one_dataset_can_be_skipped(win, tmp_path):
+    a, b = _scans(tmp_path, 2)
+    assert win.open_path(a) and win.add_path(b)
+    assert win.save_session_as(tmp_path / "two")
+    b.unlink()
+    other = make_window(tmp_path)
+    asked = []
+    other.ask_for_missing_data = lambda message, name: asked.append(name)  # cancel: None
+    try:
+        assert other.open_session(tmp_path / "two.plotlab.json")
+        assert asked == ["scan2.csv"]
+        assert [d.label_text for d in other.ctl.datasets] == ["scan1.csv"]
+        assert "scan2.csv was left out" in other.notices[0][1]
+    finally:
+        other.close()
+
+
+def test_drop_several_files_puts_them_in_one_plot(win, tmp_path):
+    from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+    from PySide6.QtGui import QDropEvent
+
+    files = _scans(tmp_path, 2)
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(f)) for f in files])
+    event = QDropEvent(
+        QPointF(5, 5),
+        Qt.DropAction.CopyAction,
+        mime,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    win.dropEvent(event)
+    assert [d.label_text for d in win.ctl.datasets] == ["scan1.csv", "scan2.csv"]

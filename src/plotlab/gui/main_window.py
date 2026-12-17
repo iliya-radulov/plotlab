@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
 from plotlab import export as ex
 from plotlab import session as sess
 from plotlab.gui.controller import PREVIEW_ROWS, PlotController
+from plotlab.gui.datasets_panel import DatasetsPanel
 from plotlab.gui.export_dialogs import CsvExportDialog, FigureExportDialog
 from plotlab.gui.fit_panel import FitPanel
 from plotlab.gui.formula_panel import FormulaPanel
@@ -49,7 +50,13 @@ from plotlab.gui.import_dialog import ImportDialog, header_labels
 from plotlab.gui.settings import AppSettings
 from plotlab.gui.table_model import DataFrameModel
 from plotlab.loaders import LoadError, PresetStore
-from plotlab.plotting import DOWNSAMPLED_TYPES, ERRORBAR_TYPES, PLOT_TYPES, XYZ_TYPES
+from plotlab.plotting import (
+    DOWNSAMPLED_TYPES,
+    ERRORBAR_TYPES,
+    LEGEND_LOCATIONS,
+    PLOT_TYPES,
+    XYZ_TYPES,
+)
 
 log = logging.getLogger(__name__)
 ROW_NUMBER = "(row number)"
@@ -137,6 +144,8 @@ class MainWindow(QMainWindow):
         )
         self.grid = QCheckBox("Grid")
         self.legend = QCheckBox("Legend")
+        self.legend_loc = QComboBox()
+        self.legend_loc.addItems(list(LEGEND_LOCATIONS))
         axes_box = QGroupBox("Axes")
         al = QFormLayout(axes_box)
         al.addRow("Title", self.title_edit)
@@ -147,13 +156,18 @@ class MainWindow(QMainWindow):
         al.addRow("X min / max", _pair(self.xmin, self.xmax))
         al.addRow("Y min / max", _pair(self.ymin, self.ymax))
         al.addRow(_pair(self.grid, self.legend))
+        al.addRow("Legend position", self.legend_loc)
 
         self.messages = QLabel(wordWrap=True)
         self.messages.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
+        self.datasets_panel = DatasetsPanel(
+            self.ctl, self._on_active_changed, self._on_datasets_changed, self.ask_add_files
+        )
+
         left = QWidget()
         ll = QVBoxLayout(left)
-        for w in (file_box, map_box, axes_box, self.messages):
+        for w in (file_box, self.datasets_panel, map_box, axes_box, self.messages):
             ll.addWidget(w)
         ll.addStretch()
         self.formula_panel = FormulaPanel(
@@ -212,6 +226,7 @@ class MainWindow(QMainWindow):
             w.textChanged.connect(self._on_axes)
         for w in (self.xlog, self.ylog, self.grid, self.legend):
             w.toggled.connect(self._on_axes)
+        self.legend_loc.currentIndexChanged.connect(self._on_axes)
 
     # ------------------------------------------------------------ menu, title, layout
 
@@ -227,6 +242,7 @@ class MainWindow(QMainWindow):
             return a
 
         self.act_open = act("Open data file…", self.ask_open, QKeySequence.StandardKey.Open)
+        self.act_add = act("Add file to plot…", self.ask_add_files, "Ctrl+Shift+A")
         m.addSeparator()
         self.act_open_session = act("Open session…", self.ask_open_session, "Ctrl+Shift+O")
         self.act_save_session = act(
@@ -350,20 +366,24 @@ class MainWindow(QMainWindow):
             self.show_error("Cannot open the session", str(e))
             return False
         self.settings.set_folder("session", path.resolve().parent)
-        data = sess.find_data_file(state, path)
-        if data is None:
-            expected = sess.data_candidates(state, path)
-            where = "\n".join(str(p) for p in expected) or "(no data file in the session)"
-            data = self.ask_for_missing_data(
-                f"The data file of this session was not found. It was looked for at:\n{where}"
-                "\n\nPlease choose the data file.",
-                expected[0].name if expected else "",
-            )
+        data_paths: list[Path | None] = []
+        for dstate in state["datasets"]:
+            data = sess.find_data_file(dstate, path)
             if data is None:
-                self.statusBar().showMessage("Session not opened: no data file.", 8000)
-                return False
+                expected = sess.data_candidates(dstate, path)
+                where = "\n".join(str(p) for p in expected) or "(no data file in the session)"
+                data = self.ask_for_missing_data(
+                    f"The data file of {sess.dataset_name(dstate)!r} was not found. "
+                    f"It was looked for at:\n{where}\n\nPlease choose the data file"
+                    + (", or cancel to leave it out." if len(state["datasets"]) > 1 else "."),
+                    expected[0].name if expected else "",
+                )
+            data_paths.append(data)
+        if not any(data_paths):
+            self.statusBar().showMessage("Session not opened: no data file.", 8000)
+            return False
         try:
-            restored = sess.apply_session(self.ctl, state, data)
+            restored = sess.apply_session(self.ctl, state, data_paths)
         except sess.SessionError as e:
             self.show_error("Cannot open the session", str(e))
             return False
@@ -372,7 +392,7 @@ class MainWindow(QMainWindow):
             self._show_controller_state()
             return False
         self.session_path = path
-        self.settings.set_folder("data", Path(data).resolve().parent)
+        self.settings.set_folder("data", restored.data_path.resolve().parent)
         self._show_controller_state()
         self.mark_saved()
         if restored.warnings:
@@ -387,6 +407,7 @@ class MainWindow(QMainWindow):
 
     def _show_controller_state(self) -> None:
         """Bring all controls in line with the controller (after a session load)."""
+        self._bind_panels()
         self.show_empty.blockSignals(True)
         self.show_empty.setChecked(self.ctl.show_empty)
         self.show_empty.blockSignals(False)
@@ -494,12 +515,21 @@ class MainWindow(QMainWindow):
         if self.ctl.loaded is None:
             self.statusBar().showMessage("Open a data file first.", 6000)
             return
-        dlg = CsvExportDialog(self.csv_options(), self)
+        several = len(self.ctl.visible_datasets()) > 1
+        dlg = CsvExportDialog(self.csv_options(), self, several=several)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         options = dlg.options()
         self.settings.set_json("export/csv", options.to_dict())
-        stem = self.ctl.path.name.split(".")[0]
+        if several and options.datasets == "each":
+            folder = QFileDialog.getExistingDirectory(
+                self, "Folder for one file per dataset", self.settings.folder("export")
+            )
+            if folder:
+                self.export_data(folder, options)
+            return
+        stem = "datasets" if several and options.datasets == "long" else None
+        stem = stem or self.ctl.path.name.split(".")[0]
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Export plotted data",
@@ -511,17 +541,17 @@ class MainWindow(QMainWindow):
 
     def export_data(self, path: str | Path, options: ex.CsvOptions | None = None) -> bool:
         try:
-            written = ex.export_csv(self.ctl, path, options)
+            written = ex.export_data(self.ctl, path, options)
         except (ex.ExportError, OSError, ValueError) as e:
             self.show_error("Cannot export the data", str(e))
             return False
         self.settings.set_folder("export", written[0].resolve().parent)
-        names = " and ".join(p.name for p in written)
+        names = ", ".join(p.name for p in written)
         self.statusBar().showMessage(f"Data exported: {names}", 8000)
         return True
 
     def ask_export_fit(self) -> None:
-        if self.ctl.fit.current_result() is None:
+        if not any(d.fit.current_result() is not None for d in self.ctl.loaded_datasets):
             self.show_error("No fit to export", "Fit the formula in the Fit tab first.")
             return
         stem = self.ctl.path.name.split(".")[0]
@@ -594,6 +624,50 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Import preset {result.preset!r} applied.", 8000)
         return True
 
+    def ask_add_files(self) -> None:
+        folder = self.settings.folder("data")
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add files to the plot", folder, FILE_FILTER)
+        for path in paths:
+            if not self.add_path(path):
+                break
+
+    def add_path(self, path: str | Path) -> bool:
+        """Add a file to the plot as a new dataset (presets and detection as for Open)."""
+        if not self.ctl.loaded_datasets:
+            return self.open_path(path)
+        try:
+            result = self.ctl.add_file(path)
+        except LoadError as e:
+            self.show_error("Cannot add the file", str(e))
+            return False
+        except Exception as e:  # noqa: BLE001 - never let a bad file close the window
+            log.exception("Adding %s failed", path)
+            self.show_error("Cannot add the file", f"Unexpected problem: {e}")
+            return False
+        self.settings.set_folder("data", Path(path).resolve().parent)
+        self._after_load(result.warnings)
+        msg = f"Added {Path(path).name} ({len(self.ctl.loaded_datasets)} files in the plot)."
+        if result.preset:
+            msg += f" Import preset {result.preset!r} applied."
+        self.statusBar().showMessage(msg, 8000)
+        return True
+
+    def _bind_panels(self) -> None:
+        """The Formula and Fit tabs work on the active dataset."""
+        self.formula_panel.fc = self.ctl.formula
+        self.fit_panel.ft = self.ctl.fit
+
+    def _on_active_changed(self) -> None:
+        """Another dataset is active: the tabs and the table show it."""
+        self._bind_panels()
+        self._refresh_controls()
+        self.formula_panel.load_state()
+        self.fit_panel.refresh()
+        self.schedule_replot()
+
+    def _on_datasets_changed(self) -> None:
+        self.schedule_replot()
+
     def open_import_dialog(self) -> None:
         if not self.ctl.is_text:
             return
@@ -628,8 +702,10 @@ class MainWindow(QMainWindow):
         return True
 
     def _after_load(self, warnings: list[str]) -> None:
+        self._bind_panels()
         self._refresh_controls()
-        self.formula_panel.refresh()
+        self.formula_panel.load_state()
+        self.fit_panel.refresh()
         self._set_messages(warnings)
         self.replot()
 
@@ -650,11 +726,10 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         event.acceptProposedAction()
-        self.open_path(files[0])
-        if len(files) > 1:
-            self.statusBar().showMessage(
-                f"Opened {Path(files[0]).name}; only one file at a time for now.", 8000
-            )
+        if self.open_path(files[0]):
+            for f in files[1:]:  # several files: all in one plot
+                if not self.add_path(f):
+                    break
 
     # ------------------------------------------------------------ controls <-> controller
 
@@ -711,6 +786,9 @@ class MainWindow(QMainWindow):
                 edit.setText("" if v is None else f"{v:g}")
             self.grid.setChecked(spec.grid)
             self.legend.setChecked(spec.legend)
+            self.legend_loc.setCurrentText(spec.legend_loc)
+            self.show_empty.setChecked(ctl.show_empty)
+            self.datasets_panel.refresh()
             self._fill_table()
         finally:
             self._updating = False
@@ -809,6 +887,7 @@ class MainWindow(QMainWindow):
             ylim=(lims[2], lims[3]),
             grid=self.grid.isChecked(),
             legend=self.legend.isChecked(),
+            legend_loc=self.legend_loc.currentText(),
         )
         if bad:
             self.statusBar().showMessage(f"Not a number: {', '.join(bad)} (ignored).", 6000)

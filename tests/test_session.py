@@ -24,7 +24,7 @@ def roundtrip(ctl, tmp_path, name="s"):
     """Save, read back into a fresh controller; returns (controller, warnings, path)."""
     path = sess.save_session(ctl, tmp_path / name)
     state = sess.read_session(path)
-    data = sess.find_data_file(state, path)
+    data = sess.find_data_files(state, path)
     other = new_ctl(tmp_path)
     restored = sess.apply_session(other, state, data)
     return other, restored.warnings, path
@@ -73,10 +73,11 @@ def test_roundtrip_xy_with_import_options_formula_column_and_fit(tmp_path, fx):
     # the file holds definitions and results, never the data
     text = path.read_text()
     saved = json.loads(text)
-    assert saved["version"] == 1 and saved["data"]["relative"] == "xrd_pattern.xy"
+    ds = saved["datasets"][0]
+    assert saved["version"] == 2 and ds["data"]["relative"] == "xrd_pattern.xy"
     assert "816" not in text  # a value from the file
-    assert saved["fit"]["result"]["r_squared"] == pytest.approx(r1.r_squared)
-    assert saved["formula"]["columns"][0]["name"] == "Background corrected"
+    assert ds["fit"]["result"]["r_squared"] == pytest.approx(r1.r_squared)
+    assert ds["formula"]["columns"][0]["name"] == "Background corrected"
 
 
 def test_roundtrip_ppms_hidden_columns_errors_and_aliases(tmp_path, fx):
@@ -228,8 +229,8 @@ def _write(tmp_path, content) -> str:
 def test_newer_version(csv_session, tmp_path):
     _, path, _ = csv_session
     state = json.loads(path.read_text())
-    state["version"] = 2
-    with pytest.raises(sess.SessionError, match="newer PlotLab .session version 2."):
+    state["version"] = 3
+    with pytest.raises(sess.SessionError, match="newer PlotLab .session version 3."):
         sess.read_session(_write(tmp_path, state))
 
 
@@ -262,7 +263,7 @@ def test_suffix_added_and_no_nan_in_json(csv_session, tmp_path):
     p = sess.save_session(c, tmp_path / "plain.json")
     assert p.name == "plain.plotlab.json"
     saved = json.loads(p.read_text())
-    assert saved["fit"]["bounds"]["k"] == [0.0, None]
+    assert saved["datasets"][0]["fit"]["bounds"]["k"] == [0.0, None]
 
 
 def test_fingerprint_changes_with_state(csv_session):
@@ -270,3 +271,137 @@ def test_fingerprint_changes_with_state(csv_session):
     before = sess.fingerprint(c)
     c.update_spec(title="new")
     assert sess.fingerprint(c) != before
+
+
+# ---------------------------------------------------------------- several datasets (version 2)
+
+
+@pytest.fixture
+def three(tmp_path, fx):
+    """A plot of xrd_pattern.xy, the SPS log and the PPMS file, each with its own settings."""
+    folder = tmp_path / "data"
+    folder.mkdir()
+    names = ["xrd_pattern.xy", "sps_log.csv", "ppms_loop.dat"]
+    for n in names:
+        shutil.copy(fx(n), folder / n)
+    c = new_ctl(tmp_path)
+    c.open(folder / names[0])
+    c.apply_options(c.options.with_changes(column_names=("2theta (deg)", "I (counts)")))
+    c.formula.set_formula(r"y = a x + b")
+    assert c.fit.run().ok
+    c.add_file(folder / names[1])
+    c.update_spec(x="Process time (s)", ys=["AV Pyro top", "AV Force"])
+    c.set_display(1, name="SPS run", color="#E69F00", linestyle="--", y_axis="right")
+    c.add_file(folder / names[2])
+    c.apply_options(c.options, hidden=("Comment",))
+    c.update_spec(x="Temperature (K)", ys=["Moment (emu)"], yerr="M. Std. Err. (emu)")
+    c.formula.set_formula(r"\frac{y}{m}")
+    c.formula.set_param("m", 0.05)
+    c.formula.add_column("Mass moment", "emu/g")
+    c.set_display(2, marker="o", visible=False)
+    c.update_spec(title="three files", legend_loc="lower right", ylog=False)
+    c.set_active(1)
+    return c, folder, names
+
+
+def test_roundtrip_three_datasets(three, tmp_path):
+    c, _, names = three
+    d, warnings, path = roundtrip(c, tmp_path)
+    assert warnings == []
+    assert sess.fingerprint(c) == sess.fingerprint(d)
+    assert [x.path.name for x in d.datasets] == names
+    assert d.active_index == 1 and d.path.name == "sps_log.csv"
+    for a, b in zip(c.datasets, d.datasets, strict=True):
+        pd.testing.assert_frame_equal(a.loaded.data, b.loaded.data)
+        assert a.spec == b.spec and a.options == b.options and a.hidden == b.hidden
+    first, sps, ppms = d.datasets
+    assert first.options.column_names == ("2theta (deg)", "I (counts)")
+    assert first.fit.current_result().r_squared == pytest.approx(
+        c.datasets[0].fit.current_result().r_squared
+    )
+    assert sps.name == "SPS run" and sps.y_axis == "right" and sps.linestyle == "--"
+    assert sps.options.decimal == ","
+    assert ppms.visible is False and ppms.marker == "o"
+    assert "Mass moment" in ppms.loaded.data and ppms.formula.text == r"\frac{y}{m}"
+    assert d.spec.title == "three files" and d.spec.legend_loc == "lower right"
+    saved = json.loads(path.read_text())
+    assert saved["version"] == 2 and saved["active"] == 1 and len(saved["datasets"]) == 3
+    assert [x["data"]["relative"] for x in saved["datasets"]] == [f"data/{n}" for n in names]
+
+
+def test_missing_file_among_several_is_left_out(three, tmp_path):
+    c, folder, names = three
+    path = sess.save_session(c, tmp_path / "three")
+    (folder / names[1]).unlink()
+    state = sess.read_session(path)
+    found = sess.find_data_files(state, path)
+    assert [p.name if p else None for p in found] == [names[0], None, names[2]]
+    d = new_ctl(tmp_path)
+    restored = sess.apply_session(d, state, found)
+    assert restored.skipped == ["SPS run"]
+    assert restored.warnings == ["SPS run was left out: its data file was not found."]
+    assert [x.path.name for x in d.datasets] == [names[0], names[2]]
+    assert d.active_index == 0  # the active one was left out
+
+
+def test_unreadable_file_among_several_is_left_out(three, tmp_path):
+    c, folder, names = three
+    path = sess.save_session(c, tmp_path / "three")
+    (folder / names[0]).write_bytes(b"\x00\x01\x02 not data")
+    d = new_ctl(tmp_path)
+    state = sess.read_session(path)
+    restored = sess.apply_session(d, state, sess.find_data_files(state, path))
+    assert restored.skipped == ["xrd_pattern.xy"]
+    assert len(d.datasets) == 2 and d.path.name == "sps_log.csv"
+
+
+def test_nothing_changes_if_no_file_can_be_opened(three, tmp_path, fx):
+    c, folder, names = three
+    path = sess.save_session(c, tmp_path / "three")
+    state = sess.read_session(path)
+    d = new_ctl(tmp_path)
+    d.open(fx("monthly_counts.csv"))
+    d.update_spec(title="mine")
+    from plotlab.loaders import LoadError
+
+    with pytest.raises(LoadError, match="None of the data files"):
+        sess.apply_session(d, state, [None, None, None])
+    assert d.path.name == "monthly_counts.csv" and d.spec.title == "mine"
+
+
+def test_version_1_file_still_loads(tmp_path, fx):
+    """A session written by Phase 4a (version 1) becomes one dataset."""
+    data = tmp_path / "xrd_pattern.xy"
+    shutil.copy(fx("xrd_pattern.xy"), data)
+    v1 = {
+        "app": "PlotLab",
+        "version": 1,
+        "data": {"path": str(data), "relative": "xrd_pattern.xy", "format": "text"},
+        "import": {"options": None, "hidden_columns": [], "show_empty": False},
+        "plot": {
+            "plot_type": "scatter",
+            "x": "col1",
+            "ys": ["col2"],
+            "title": "old session",
+            "ylog": True,
+            "xlim": [5.0, 6.0],
+            "ylim": [None, None],
+        },
+        "formula": {
+            "text": "y = a x",
+            "mode": "latex",
+            "parameters": [{"name": "a", "value": 3.0, "min": 0, "max": 10}],
+        },
+        "fit": {"range_by": "x", "x_range": [5.1, 5.9], "result": None},
+        "saved": "2026-12-16T18:00:00+01:00",
+    }
+    path = tmp_path / "old.plotlab.json"
+    path.write_text(json.dumps(v1))
+    state = sess.read_session(path)
+    assert state["version"] == 2 and len(state["datasets"]) == 1
+    d = new_ctl(tmp_path)
+    assert sess.apply_session(d, state, sess.find_data_file(state, path)).warnings == []
+    assert len(d.datasets) == 1 and d.path == data
+    assert d.spec.plot_type == "scatter" and d.spec.x == "col1" and d.spec.ylog
+    assert d.spec.title == "old session" and d.spec.xlim == (5.0, 6.0)
+    assert d.formula.params["a"].value == 3.0 and d.fit.x_range == (5.1, 5.9)
