@@ -52,13 +52,19 @@ from plotlab.plotting import (
 PREVIEW_ROWS = 100
 
 
+class XKindError(LoadError):
+    """A file cannot join the plot: its X would be dates where the plot has numbers
+    (or the other way round). The import dialog cannot help with this."""
+
+
 @dataclass
 class OpenResult:
     """What happened when a file was opened, for the status bar."""
 
     path: Path
     preset: str | None = None  # name of the preset that was applied
-    warnings: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)  # from reading the file
+    notes: list[str] = field(default_factory=list)  # what PlotLab chose, for the status bar
 
 
 # A fixed, colour-blind-safe cycle (Okabe & Ito) for several datasets in one plot.
@@ -116,6 +122,8 @@ class Dataset:
         self.marker = ""  # "" -> what the plot type uses
         self.visible = True
         self.y_axis = "left"
+        # set when X was switched to match the plot's X kind: (column, note)
+        self.x_switch: tuple[str, str] | None = None
         from plotlab.gui.formula_controller import FormulaController
 
         self.formula = FormulaController(self)
@@ -236,6 +244,25 @@ class Dataset:
         if preset and preset.remember and preset.mapping:
             self.spec = self._with_mapping(self.spec, preset.mapping)
         return OpenResult(path, self.preset_name, list(loaded.meta.warnings))
+
+    def prepare(self, path: str | Path) -> None:
+        """Set up a file for the import dialog without reading it: path, detection,
+        and the options of a matching preset (or the detected ones). Never raises
+        for a file whose table cannot be found: the dialog is where to fix that."""
+        path = Path(path)
+        if not _is_text_format(path):
+            raise LoadError(f"{path.name} is not a text file; it has no import options.")
+        if not path.is_file():
+            raise LoadError(f"{path.name} was not found.")
+        preset = self.presets.match(path) if self.presets is not None else None
+        try:
+            self.detected, self.report = detect_options(path)
+        except LoadError:
+            self.detected, self.report = None, None
+        self.path, self.loaded = path, None
+        self.options = preset.options if preset else self.detected
+        self.preset_name = preset.name if preset else None
+        self.hidden = preset.hidden_columns if preset else ()
 
     def preview(self, options: ImportOptions) -> LoadedData:
         """Read the current file with other options, without changing anything."""
@@ -507,8 +534,10 @@ class Dataset:
             if ys and not [y for y in self._mapping["ys"] if y != x]:
                 self._mapping["ys"] = ys
             self._mapping["ys"] = tuple(y for y in self._mapping["ys"] if y != x)
-        what = self.label(self._mapping["x"]) if self._mapping["x"] else "the row number"
-        return f"{self.label_text}: X is {what}, because the plot has {kind}s on X."
+        return (
+            f"X of {self.label_text} switched to {self.label(self._mapping['x'])!r} "
+            f"to match the {kind}s on the plot's X axis."
+        )
 
     def describe(self) -> str:
         """One line for the status bar / file label."""
@@ -656,9 +685,11 @@ class PlotController:
         have = ds.x_kind()
         if wanted is not None and have != wanted and self.spec.plot_type not in NO_X_TYPES:
             try:
-                result.warnings.append(ds.pick_x_of_kind(wanted))
+                note = ds.pick_x_of_kind(wanted)
+                ds.x_switch = (ds._mapping["x"], note)
+                result.notes.append(note)
             except LoadError as e:
-                raise LoadError(
+                raise XKindError(
                     f"{Path(path).name} cannot be added: the plot has {wanted}s on X and "
                     f"{e}. Numbers and dates cannot share one X axis."
                 ) from None
@@ -666,6 +697,20 @@ class PlotController:
         self.datasets.append(ds)
         self._active = len(self.datasets) - 1
         return result
+
+    def prepare_file(self, path: str | Path) -> Dataset:
+        """A dataset for the import dialog of a file that is not in the plot yet."""
+        ds = Dataset(self)
+        ds.prepare(path)
+        return ds
+
+    def dataset_notes(self) -> list[str]:
+        """Notes on what PlotLab chose for the visible datasets (X switched to match)."""
+        return [
+            ds.x_switch[1]
+            for ds in self.visible_datasets()
+            if ds.x_switch is not None and ds.spec.x == ds.x_switch[0]
+        ]
 
     def add_dataset(self, ds: Dataset) -> None:
         """Append an already loaded dataset (sessions); no checks."""
@@ -767,9 +812,15 @@ class PlotController:
                 )
                 continue
             overlays, residuals = [], None
+            color = self.color_of(ds) if multi or ds.color else None
             if ds is self.active:
                 overlays, residuals, problems = ds.overlays()
                 warnings += problems
+                # formula, fit and residuals in the dataset's colour (C0: the first
+                # colour, which a single dataset without its own colour is drawn in)
+                for ov in [*overlays, residuals]:
+                    if ov is not None and ov.color is None:
+                        ov.color = color or "C0"
             ds_spec = ds.effective_spec()
             layers.append(
                 Layer(
@@ -777,7 +828,7 @@ class PlotController:
                     ds_spec,
                     ds.label,
                     name=ds.label_text,
-                    color=self.color_of(ds) if multi or ds.color else None,
+                    color=color,
                     linestyle=ds.linestyle if ds.linestyle != "-" else None,
                     marker=ds.marker or None,
                     right=ds.y_axis == "right",
@@ -787,6 +838,7 @@ class PlotController:
             )
         result = render_layers(fig, layers, spec, self.max_points)
         result.warnings += warnings
+        result.notes = self.dataset_notes() + result.notes
         return result
 
     def describe(self) -> str:

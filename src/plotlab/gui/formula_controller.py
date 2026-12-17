@@ -222,9 +222,9 @@ class FormulaController:
             if np.issubdtype(np.asarray(y).dtype, np.datetime64):
                 raise FormulaError("The formula gives dates; it cannot be drawn as a curve.")
             order = _plot_order(x)
-            return Overlay(x[order], y[order], label)
+            return Overlay(x[order], y[order], label, linestyle=":", linewidth=1.8)
         grid, values = self.grid_values()
-        return Overlay(grid, values, label)
+        return Overlay(grid, values, label, linestyle=":", linewidth=1.8)
 
     def grid_values(self) -> tuple[np.ndarray, np.ndarray]:
         """The formula on ``grid_points`` evenly spaced X values over the X column's range."""

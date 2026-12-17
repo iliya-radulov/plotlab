@@ -208,18 +208,22 @@ def test_layout_is_remembered_and_reset(qapp, tmp_path):
 
 
 def test_menu_entries_exist(win):
-    names = [a.text() for a in win.menuBar().actions()[0].menu().actions() if a.text()]
-    for text in (
+    entries = [a.text() or "|" for a in win.menuBar().actions()[0].menu().actions()]
+    assert entries == [
         "Open data file…",
+        "Add file to plot…",
+        "|",
         "Open session…",
         "Save session",
         "Save session as…",
-        "Export plot (PNG, PDF, SVG)…",
-        "Export plotted data (CSV)…",
+        "|",
+        "Export plot…",
+        "Export data…",
         "Export fit report…",
+        "|",
         "Reset settings…",
-    ):
-        assert text in names
+        "Quit",
+    ]
 
 
 def test_damaged_session_ends_in_the_error_dialog(win, data, tmp_path, monkeypatch):

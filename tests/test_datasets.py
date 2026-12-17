@@ -180,7 +180,10 @@ def test_mixed_x_types_are_refused(ctl, tmp_path, fx):
     # a file whose default X is a date, but which has numbers: X becomes a number column
     result = ctl.add_file(fx("sps_log.csv"))
     assert ctl.x_kind() == "number"
-    assert "because the plot has numbers on X" in result.warnings[-1]
+    assert result.notes == [
+        "X of sps_log.csv switched to 'AV Pyro top (°C)' to match the numbers on the plot's"
+        " X axis."
+    ]
     # the user makes X a date later: that dataset is left out of the drawing
     ctl.update_spec(x="Datetime")
     ctl.set_active(0)
@@ -213,8 +216,11 @@ def test_per_dataset_formula_and_fit(ctl, tmp_path):
     assert ctl.fit.current_result().values["m"] == pytest.approx(35, abs=1e-3)
     fig = Figure()
     ctl.render(fig)
-    fit_lines = [ln for ln in fig.axes[0].get_lines() if to_hex(ln.get_color()) == "#d62728"]
+    fit_lines = [ln for ln in fig.axes[0].get_lines() if ln.get_linestyle() == "--"]
     assert len(fit_lines) == 1  # only the active dataset's fit is drawn
+    # in the dataset's own colour, dashed and thicker
+    assert to_hex(fit_lines[0].get_color()) == ctl.color_of(ctl.active).lower()
+    assert fit_lines[0].get_linewidth() > fig.axes[0].get_lines()[0].get_linewidth()
     ctl.set_active(0)
     assert ctl.fit.current_result().values["m"] == pytest.approx(m_first)
     assert m_first == pytest.approx(30, abs=1e-3)
@@ -277,3 +283,33 @@ def test_ten_datasets_of_5000_points_draw_fast(ctl, tmp_path):
     took = time.perf_counter() - start
     assert result.n_points == 50_000 and len(fig.axes[0].get_lines()) == 10
     assert took < 1.5, f"redraw took {took:.2f} s"
+
+
+def test_fit_formula_and_residuals_in_the_dataset_colour(ctl, tmp_path):
+    a, b = scans(tmp_path, 2)
+    ctl.open(a)
+    ctl.formula.set_formula(r"y = h \exp(-\frac{(x - m)^2}{4}) + c")
+    for n, v in dict(h=50, m=30, c=100).items():
+        ctl.formula.set_param(n, v, lo=-1000, hi=1000)
+    ctl.formula.show_curve = True
+    ctl.fit.show_residuals = True
+    assert ctl.fit.run().ok
+    fig = Figure()
+    ctl.render(fig)  # one dataset without its own colour: matplotlib's first colour
+    main, res = fig.axes
+    styles = {ln.get_linestyle(): to_hex(ln.get_color()) for ln in main.get_lines()}
+    assert styles == {"-": "#1f77b4", ":": "#1f77b4", "--": "#1f77b4"}
+    assert to_hex(res.get_lines()[0].get_color()) == "#1f77b4"
+    ctl.set_display(0, color="#00aa00")
+    ctl.render(fig)
+    main, res = fig.axes
+    assert {to_hex(ln.get_color()) for ln in main.get_lines()} == {"#00aa00"}
+    assert to_hex(res.get_lines()[0].get_color()) == "#00aa00"
+    ctl.add_file(b)  # several datasets: the active one's colour from the cycle
+    ctl.set_active(0)
+    ctl.render(fig)
+    dashed = [ln for ln in fig.axes[0].get_lines() if ln.get_linestyle() == "--"]
+    assert [to_hex(ln.get_color()) for ln in dashed] == ["#00aa00"]
+    assert not any(
+        to_hex(ln.get_color()) == "#d62728" for ax in fig.axes for ln in ax.get_lines()
+    )  # no hard-coded red

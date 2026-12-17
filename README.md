@@ -1,8 +1,76 @@
 # PlotLab
 
-A small desktop tool for plotting data files. **Status: Phase 4b (several files in one plot).**
+A small desktop tool for plotting data files (Ubuntu and macOS). **Status: Phase 4c
+(polish).**
 
-## Run the app
+## Quick start
+
+**Install** (once; Python 3.12, see [Setup](#setup) for details):
+
+```bash
+cd ~/Documents/plotlab
+python3.12 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+```
+
+**Start**:
+
+```bash
+./plotlab.sh                          # from the project folder
+./plotlab.sh data/xrd_pattern.xy             # open a data file at start
+./plotlab.sh work.plotlab.json        # open a saved session at start
+```
+
+`plotlab.sh` uses the `.venv` next to it, so it works from any folder
+(`~/Documents/plotlab/plotlab.sh`). To start it with a double-click: on macOS,
+right-click `plotlab.sh` in Finder > Open With > Other… > Terminal (tick "Always
+Open With"); on Ubuntu, right-click > Run as a Program (in Files, Preferences >
+Behaviour, set "Executable text files" to "Ask"). With the venv activated,
+`plotlab` and `python -m plotlab` do the same.
+
+**Open a file**: **Open…** (Cmd/Ctrl+O) or drag it onto the window. Check what was
+detected with **Import settings…**, then pick X and the Y columns. More files in the
+same plot: **Add file to plot…** (Cmd/Ctrl+Shift+A) or drop several at once.
+
+**Save a session**: **Save session** (Cmd/Ctrl+S) stores the file paths and every
+setting (not the data) in a `*.plotlab.json`; open it with **Open session…**, with
+Open…, by dropping it on the window, or as the argument of `plotlab.sh`. The window
+title shows the session name; `*` means unsaved changes.
+
+**Where things are stored**:
+* Settings (last folders, export options, window layout): macOS
+  `~/Library/Preferences/com.plotlab.PlotLab.plist`, Linux
+  `~/.config/PlotLab/PlotLab.conf` (File > Reset settings… forgets them).
+* Import presets: macOS `~/Library/Preferences/PlotLab/PlotLab/import_presets.json`,
+  Linux `~/.config/PlotLab/PlotLab/import_presets.json`.
+
+**Tests**:
+
+```bash
+.venv/bin/python -m pytest -q
+.venv/bin/ruff check . && .venv/bin/ruff format --check .
+```
+
+Help > How to use PlotLab (F1) shows a short guide in the app.
+
+## Features
+
+* Loads CSV/TSV, semicolon files with decimal comma, plain-text tables (`.txt`,
+  `.dat`, `.xy`) and Parquet; detection of encoding, delimiter, decimal, header and
+  units rows, always visible and changeable in the Import settings dialog; import
+  presets per file pattern.
+* Line, scatter, line+markers, histogram, bar, heatmap and contour plots; several Y
+  columns, colour-by, error bars; labels with units; log scales, limits, grid,
+  legend; downsampling of very large files for display only.
+* Formulas in LaTeX (SymPy, no `eval`): parameters with sliders, formula columns,
+  formula curves.
+* Curve fitting (`scipy.optimize.curve_fit`) over an X range or rows, with residuals.
+* Several files in one plot, each with its own import settings, columns, formula
+  and fit; second Y axis; colour-blind-safe colours.
+* Sessions (`*.plotlab.json`); export of the plot (PNG, PDF, SVG), the plotted data
+  (CSV) and the fit report.
+
+## Run the app (details)
 
 ```bash
 cd ~/Documents/plotlab

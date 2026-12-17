@@ -276,9 +276,9 @@ class FitController:
         if only_x and self.ctl.spec.x is not None:  # smooth curve over the fit range
             grid = dense_grid(used, fc.grid_points)
             ev = evaluate(f, {xa: grid} if xa else {}, r.values, n=len(grid))
-            return Overlay(grid, ev.values, label, linestyle="-", color="C3")
+            return Overlay(grid, ev.values, label, linestyle="--", linewidth=2.2)
         order = np.argsort(used, kind="stable")
-        return Overlay(used[order], r.y_fit[r.mask][order], label, linestyle="-", color="C3")
+        return Overlay(used[order], r.y_fit[r.mask][order], label, linestyle="--", linewidth=2.2)
 
     def residual_curve(self) -> Overlay | None:
         r = self.current_result()

@@ -6,6 +6,7 @@ shortly after. Errors are shown in the window; they never close it.
 
 from __future__ import annotations
 
+import html
 import logging
 import math
 import traceback
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -28,20 +30,24 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QTableView,
     QTabWidget,
+    QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from plotlab import export as ex
 from plotlab import session as sess
-from plotlab.gui.controller import PREVIEW_ROWS, PlotController
+from plotlab.gui.controller import MAX_DATASETS, PREVIEW_ROWS, PlotController, XKindError
 from plotlab.gui.datasets_panel import DatasetsPanel
 from plotlab.gui.export_dialogs import CsvExportDialog, FigureExportDialog
 from plotlab.gui.fit_panel import FitPanel
@@ -49,7 +55,7 @@ from plotlab.gui.formula_panel import FormulaPanel
 from plotlab.gui.import_dialog import ImportDialog, header_labels
 from plotlab.gui.settings import AppSettings
 from plotlab.gui.table_model import DataFrameModel
-from plotlab.loaders import LoadError, PresetStore
+from plotlab.loaders import ImportOptions, LoadError, PresetStore, is_text_format
 from plotlab.plotting import (
     DOWNSAMPLED_TYPES,
     ERRORBAR_TYPES,
@@ -61,7 +67,45 @@ from plotlab.plotting import (
 log = logging.getLogger(__name__)
 ROW_NUMBER = "(row number)"
 NONE = "(none)"
-FILE_FILTER = "Data files (*.csv *.CSV *.tsv *.txt *.dat *.xy *.parquet *.pq);;All files (*)"
+DATA_PATTERNS = "*.csv *.CSV *.tsv *.txt *.dat *.xy *.parquet *.pq"
+FILE_FILTER = f"Data files ({DATA_PATTERNS});;All files (*)"
+OPEN_FILTER = (
+    f"Data files and sessions ({DATA_PATTERNS} *{sess.SUFFIX});;Data files ({DATA_PATTERNS});;"
+    f"PlotLab sessions (*{sess.SUFFIX});;All files (*)"
+)
+
+HELP_TITLE = "How to use PlotLab"
+HELP_LINES = (
+    "<b>Open</b> a data file (Open…, File menu, or drag it onto the window); "
+    "<b>Import settings…</b> shows what was detected and lets you change it.",
+    "<b>Columns</b>: choose X and tick one or more Y columns (also colour, Z, error bars).",
+    "<b>Plot type</b>: line, scatter, line+markers, histogram, bar, heatmap, contour; "
+    "the <b>Axes</b> box sets labels, log scales, limits, grid, title and legend.",
+    "<b>Formula</b> tab: type LaTeX such as <code>y = A \\sin(\\omega x)</code>; extra "
+    "symbols become parameters with sliders; add the result as a column.",
+    "<b>Fit</b> tab: fit the formula's parameters to the data (range by X or by rows).",
+    "<b>Datasets</b>: Add file… puts more files in the same plot; tick to show, select "
+    "to edit one; each has its own import settings, columns, formula and fit.",
+    "<b>Sessions</b>: Save session keeps everything except the data itself; Open session "
+    "(or drop a *.plotlab.json) brings it back. * in the title = unsaved changes.",
+    "<b>Export…</b>: the plot as PNG, PDF or SVG; the plotted data as CSV; the fit report.",
+    "Zoom and pan with the toolbar above the plot; the house button goes back.",
+    "Settings and import presets are remembered between runs (File > Reset settings…).",
+)
+
+
+def is_session_file(path: str | Path) -> bool:
+    return str(path).lower().endswith(sess.SUFFIX)
+
+
+def _dialog_can_help(path: Path) -> bool:
+    """A text file the import dialog may be able to read (not empty, not binary)."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(8192)
+    except OSError:
+        return False
+    return bool(head.strip()) and b"\x00" not in head
 
 
 def default_preset_store() -> PresetStore:
@@ -97,7 +141,16 @@ class MainWindow(QMainWindow):
     def _build(self) -> None:
         # file
         self.open_btn = QPushButton("Open…")
+        self.open_btn.setToolTip("Open a data file (or a session) as a new plot")
         self.import_btn = QPushButton("Import settings…")
+        self.open_session_btn = QPushButton("Open session…")
+        self.save_session_btn = QPushButton("Save session")
+        self.save_session_btn.setToolTip("Save to the current session file (asks the first time)")
+        self.save_session_as_btn = QPushButton("Save session as…")
+        self.export_btn = QToolButton(text="Export…")
+        self.export_btn.setToolTip("Export the plot, the plotted data or the fit report")
+        self.export_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.export_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.file_label = QLabel("No file open.", wordWrap=True)
         self.show_empty = QCheckBox("Show hidden and empty columns")
         file_box = QGroupBox("File")
@@ -106,6 +159,12 @@ class MainWindow(QMainWindow):
         row.addWidget(self.open_btn)
         row.addWidget(self.import_btn)
         fl.addLayout(row)
+        srow = QGridLayout()
+        srow.addWidget(self.open_session_btn, 0, 0)
+        srow.addWidget(self.save_session_btn, 0, 1)
+        srow.addWidget(self.save_session_as_btn, 1, 0)
+        srow.addWidget(self.export_btn, 1, 1)
+        fl.addLayout(srow)
         fl.addWidget(self.file_label)
         fl.addWidget(self.show_empty)
 
@@ -162,7 +221,11 @@ class MainWindow(QMainWindow):
         self.messages.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
         self.datasets_panel = DatasetsPanel(
-            self.ctl, self._on_active_changed, self._on_datasets_changed, self.ask_add_files
+            self.ctl,
+            self._on_active_changed,
+            self._on_datasets_changed,
+            self.ask_add_files,
+            self.open_import_dialog_for,
         )
 
         left = QWidget()
@@ -213,6 +276,9 @@ class MainWindow(QMainWindow):
         # signals
         self.open_btn.clicked.connect(self.ask_open)
         self.import_btn.clicked.connect(self.open_import_dialog)
+        self.open_session_btn.clicked.connect(self.ask_open_session)
+        self.save_session_btn.clicked.connect(self.save_session)
+        self.save_session_as_btn.clicked.connect(lambda: self.save_session_as())
         self.show_empty.toggled.connect(self._on_show_empty)
         self.plot_type.currentTextChanged.connect(self._on_mapping)
         self.x_combo.currentIndexChanged.connect(self._on_mapping)
@@ -233,32 +299,97 @@ class MainWindow(QMainWindow):
     def _build_menu(self) -> None:
         m = self.menuBar().addMenu("&File")
 
-        def act(text, slot, shortcut=None):
+        def act(text, slot, shortcut=None, tip=None, menu=m):
             a = QAction(text, self)
             if shortcut:
                 a.setShortcut(QKeySequence(shortcut))
+            keys = a.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+            tip = tip or text.rstrip("…")
+            a.setToolTip(f"{tip} ({keys})" if keys else tip)
             a.triggered.connect(lambda _checked=False: slot())
-            m.addAction(a)
+            menu.addAction(a)
             return a
 
-        self.act_open = act("Open data file…", self.ask_open, QKeySequence.StandardKey.Open)
-        self.act_add = act("Add file to plot…", self.ask_add_files, "Ctrl+Shift+A")
+        self.act_open = act(
+            "Open data file…",
+            self.ask_open,
+            QKeySequence.StandardKey.Open,
+            "Open a data file (or a session) as a new plot",
+        )
+        self.act_add = act(
+            "Add file to plot…",
+            self.ask_add_files,
+            "Ctrl+Shift+A",
+            "Add one or more files to the plot",
+        )
         m.addSeparator()
         self.act_open_session = act("Open session…", self.ask_open_session, "Ctrl+Shift+O")
         self.act_save_session = act(
-            "Save session", self.save_session, QKeySequence.StandardKey.Save
+            "Save session",
+            self.save_session,
+            QKeySequence.StandardKey.Save,
+            "Save the session (asks for a name the first time)",
         )
         self.act_save_session_as = act(
             "Save session as…", self.save_session_as, QKeySequence.StandardKey.SaveAs
         )
         m.addSeparator()
-        self.act_export_plot = act("Export plot (PNG, PDF, SVG)…", self.ask_export_plot, "Ctrl+E")
-        self.act_export_data = act("Export plotted data (CSV)…", self.ask_export_data)
+        self.act_export_plot = act(
+            "Export plot…", self.ask_export_plot, "Ctrl+E", "Export the plot as PNG, PDF or SVG"
+        )
+        self.act_export_data = act(
+            "Export data…", self.ask_export_data, None, "Export the plotted data as CSV"
+        )
         self.act_export_fit = act("Export fit report…", self.ask_export_fit)
         m.addSeparator()
         self.act_reset = act("Reset settings…", self.ask_reset_settings)
-        m.addSeparator()
-        act("Quit", self.close, QKeySequence.StandardKey.Quit)
+        self.act_quit = act("Quit", self.close, QKeySequence.StandardKey.Quit, "Quit PlotLab")
+
+        h = self.menuBar().addMenu("&Help")
+        self.act_help = act(
+            "How to use PlotLab", self.show_help, QKeySequence.StandardKey.HelpContents, menu=h
+        )
+
+        export_menu = QMenu(self)
+        for a in (self.act_export_plot, self.act_export_data, self.act_export_fit):
+            export_menu.addAction(a)
+        self.export_btn.setMenu(export_menu)
+
+        self.main_toolbar = tb = QToolBar("File", self)
+        tb.setObjectName("file_toolbar")
+        tb.setMovable(False)
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        for a in (self.act_open, self.act_add):
+            tb.addAction(a)
+        tb.addSeparator()
+        for a in (self.act_open_session, self.act_save_session):
+            tb.addAction(a)
+        tb.addSeparator()
+        for a in (self.act_export_plot, self.act_export_data):
+            tb.addAction(a)
+        tb.addSeparator()
+        tb.addAction(self.act_help)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
+        self.help_dialog: QDialog | None = None
+
+    def show_help(self) -> QDialog:
+        """A small, non-modal window with how to use PlotLab."""
+        if self.help_dialog is None:
+            dlg = QDialog(self)
+            dlg.setWindowTitle(HELP_TITLE)
+            text = QLabel("<ol>" + "".join(f"<li>{line}</li>" for line in HELP_LINES) + "</ol>")
+            text.setWordWrap(True)
+            text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            close = QPushButton("Close")
+            close.clicked.connect(dlg.close)
+            lay = QVBoxLayout(dlg)
+            lay.addWidget(text)
+            lay.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)
+            dlg.resize(620, 420)
+            self.help_dialog = dlg
+        self.help_dialog.show()
+        self.help_dialog.raise_()
+        return self.help_dialog
 
     def _restore_layout(self) -> None:
         geometry = self.settings.get_bytes("window/geometry")
@@ -420,7 +551,10 @@ class MainWindow(QMainWindow):
         """Tell the user the data file is missing and let them choose it (tests replace this)."""
         QMessageBox.information(self, "Data file not found", message)
         path, _ = QFileDialog.getOpenFileName(
-            self, f"Choose the data file ({name})", self.settings.folder("data"), FILE_FILTER
+            self,
+            f"Locate the missing data file ({name})",
+            self.settings.folder("data"),
+            FILE_FILTER,
         )
         return Path(path) if path else None
 
@@ -484,7 +618,7 @@ class MainWindow(QMainWindow):
         stem = self.ctl.path.name.split(".")[0]
         path, _ = QFileDialog.getSaveFileName(
             self,
-            "Export plot",
+            "Export plot: choose the file",
             str(Path(self.settings.folder("export")) / f"{stem}.{fmt}"),
             f"{fmt.upper()} (*.{fmt})",
         )
@@ -523,7 +657,9 @@ class MainWindow(QMainWindow):
         self.settings.set_json("export/csv", options.to_dict())
         if several and options.datasets == "each":
             folder = QFileDialog.getExistingDirectory(
-                self, "Folder for one file per dataset", self.settings.folder("export")
+                self,
+                "Export plotted data: choose a folder (one file per dataset)",
+                self.settings.folder("export"),
             )
             if folder:
                 self.export_data(folder, options)
@@ -532,7 +668,7 @@ class MainWindow(QMainWindow):
         stem = stem or self.ctl.path.name.split(".")[0]
         path, _ = QFileDialog.getSaveFileName(
             self,
-            "Export plotted data",
+            "Export plotted data: choose the file",
             str(Path(self.settings.folder("export")) / f"{stem}_plotted.csv"),
             "CSV (*.csv);;Text (*.txt)",
         )
@@ -557,7 +693,7 @@ class MainWindow(QMainWindow):
         stem = self.ctl.path.name.split(".")[0]
         path, _ = QFileDialog.getSaveFileName(
             self,
-            "Export fit report",
+            "Export fit report: choose the file",
             str(Path(self.settings.folder("export")) / f"{stem}_fit.txt"),
             "Text (*.txt);;CSV (*.csv)",
         )
@@ -601,13 +737,23 @@ class MainWindow(QMainWindow):
 
     def ask_open(self) -> None:
         folder = self.settings.folder("data")
-        path, _ = QFileDialog.getOpenFileName(self, "Open data file", folder, FILE_FILTER)
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open data file or session", folder, OPEN_FILTER
+        )
         if path:
             self.open_path(path)
 
-    def open_path(self, path: str | Path) -> bool:
+    def open_path(
+        self,
+        path: str | Path,
+        options: ImportOptions | None = None,
+        hidden: tuple[str, ...] | None = None,
+    ) -> bool:
+        """Open a data file as a new plot; a ``*.plotlab.json`` file opens as a session."""
+        if is_session_file(path):
+            return self.maybe_save() and self.open_session(path)
         try:
-            result = self.ctl.open(path)
+            result = self.ctl.open(path, options, hidden)
         except LoadError as e:
             self.show_error("Cannot open file", str(e))
             return False
@@ -627,30 +773,134 @@ class MainWindow(QMainWindow):
     def ask_add_files(self) -> None:
         folder = self.settings.folder("data")
         paths, _ = QFileDialog.getOpenFileNames(self, "Add files to the plot", folder, FILE_FILTER)
-        for path in paths:
-            if not self.add_path(path):
-                break
+        if paths:
+            self.add_paths(paths)
 
-    def add_path(self, path: str | Path) -> bool:
-        """Add a file to the plot as a new dataset (presets and detection as for Open)."""
-        if not self.ctl.loaded_datasets:
-            return self.open_path(path)
+    def add_paths(self, paths) -> list[Path]:
+        """Add files chosen together. One file: its import dialog opens (as for a first
+        file). Several: presets and detection silently; the dialog opens only for a
+        file that cannot be read as detected or that reads with warnings. Returns the
+        files that were added; the status bar lists them."""
+        paths = [Path(p) for p in paths]
+        if len(paths) == 1:
+            ok = self.add_path(paths[0], dialog="always")
+            return paths if ok else []
+        return self._add_several(paths)
+
+    def _add_several(self, paths, added: list[Path] | None = None) -> list[Path]:
+        paths = [Path(p) for p in paths]
+        added = list(added or [])
+        left_out: list[str] = []
+        for i, p in enumerate(paths):
+            if len(self.ctl.loaded_datasets) >= MAX_DATASETS:
+                left_out += [q.name for q in paths[i:]]
+                self.show_error(
+                    "Cannot add more files", f"A plot has at most {MAX_DATASETS} files."
+                )
+                break
+            if self.add_path(p, dialog="auto", report=False):
+                added.append(p)
+            else:
+                left_out.append(p.name)
+        self.statusBar().showMessage(_added_message(added, left_out, self.ctl), 15000)
+        return added
+
+    def add_path(self, path: str | Path, dialog: str = "auto", report: bool = True) -> bool:
+        """Add one file to the plot as a new dataset, which becomes the active one
+        (into an empty plot: the same as Open).
+
+        ``dialog``: "always" opens the import dialog first (Cancel = not added);
+        "auto" reads it with presets and detection and opens the dialog only if that
+        fails or gives warnings; "never" does not open it.
+        """
+        path = Path(path)
+        if is_session_file(path):
+            self.show_error(
+                "Cannot add a session to the plot",
+                f"{path.name} is a session. Use Open session… to open it.",
+            )
+            return False
+        text = is_text_format(path)
+        if text and dialog == "always":
+            return self._add_with_dialog(path)
+        first = not self.ctl.loaded_datasets
         try:
-            result = self.ctl.add_file(path)
+            result = self._read_into_plot(path)
         except LoadError as e:
-            self.show_error("Cannot add the file", str(e))
+            can_help = text and not isinstance(e, XKindError) and _dialog_can_help(path)
+            if dialog == "auto" and can_help:
+                return self._add_with_dialog(path, problem=str(e), report=report)
+            self.show_error("Cannot open file" if first else "Cannot add the file", str(e))
             return False
         except Exception as e:  # noqa: BLE001 - never let a bad file close the window
             log.exception("Adding %s failed", path)
             self.show_error("Cannot add the file", f"Unexpected problem: {e}")
             return False
-        self.settings.set_folder("data", Path(path).resolve().parent)
-        self._after_load(result.warnings)
-        msg = f"Added {Path(path).name} ({len(self.ctl.loaded_datasets)} files in the plot)."
-        if result.preset:
-            msg += f" Import preset {result.preset!r} applied."
-        self.statusBar().showMessage(msg, 8000)
+        self._finish_add(path, result, first)
+        if text and dialog == "auto" and result.warnings:
+            self.open_import_dialog()  # Cancel keeps the file as it was read
+        if report:
+            self.statusBar().showMessage(_added_message([path], [], self.ctl), 15000)
         return True
+
+    def _read_into_plot(self, path: Path, options=None, hidden=None):
+        if not self.ctl.loaded_datasets:
+            return self.ctl.open(path, options, hidden)
+        return self.ctl.add_file(path, options, hidden)
+
+    def _finish_add(self, path: Path, result, first: bool) -> None:
+        self.settings.set_folder("data", path.resolve().parent)
+        if first:
+            self.session_path = None  # a new plot starts a new (unsaved) session
+        self._after_load(result.warnings)
+        if first:
+            self.mark_saved()
+
+    def _add_with_dialog(self, path: Path, problem: str | None = None, report=True) -> bool:
+        """The import dialog for a file that is not in the plot yet; OK adds it."""
+        try:
+            ds = self.ctl.prepare_file(path)
+        except LoadError as e:
+            self.show_error("Cannot add the file", str(e))
+            return False
+        dlg = ImportDialog(ds, self)
+        dlg.setWindowTitle(f"Import settings: {path.name} (add to the plot)")
+        if problem:
+            dlg.detected_label.setText(
+                f"Could not be read with the detected settings:\n{problem}\n\n"
+                + dlg.detected_label.text()
+            )
+        if not self.run_import_dialog(dlg):
+            self.statusBar().showMessage(f"Not added: {path.name}.", 8000)
+            return False
+        first = not self.ctl.loaded_datasets
+        try:
+            result = self._read_into_plot(path, dlg.options(), dlg.hidden_columns())
+        except LoadError as e:
+            self.show_error("Cannot add the file", str(e))
+            return False
+        self._finish_add(path, result, first)
+        self._remember_from(dlg)
+        if first:
+            self.mark_saved()
+        if report:
+            self.statusBar().showMessage(_added_message([path], [], self.ctl), 15000)
+        return True
+
+    def run_import_dialog(self, dlg: ImportDialog) -> bool:
+        """Show the import dialog; True = OK (tests replace this)."""
+        return dlg.exec() == QDialog.DialogCode.Accepted
+
+    def open_import_dialog_for(self, index: int) -> None:
+        """Import settings of any dataset (Datasets list): it becomes the active one."""
+        self.ctl.set_active(index)
+        self._on_active_changed()
+        if not self.ctl.is_text:
+            self.statusBar().showMessage(
+                f"{self.ctl.active.label_text} has no import settings (not a text file).", 8000
+            )
+            return
+        self.open_import_dialog()
 
     def _bind_panels(self) -> None:
         """The Formula and Fit tabs work on the active dataset."""
@@ -672,13 +922,19 @@ class MainWindow(QMainWindow):
         if not self.ctl.is_text:
             return
         dlg = ImportDialog(self.ctl, self)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
+        if self.run_import_dialog(dlg):
             self.apply_import_dialog(dlg)
 
     def apply_import_dialog(self, dlg: ImportDialog) -> bool:
         """Use what the dialog shows: options, hidden columns, "Remember for this pattern"."""
         if not self.apply_import_options(dlg.options(), dlg.hidden_columns()):
             return False
+        self._remember_from(dlg)
+        self.file_label.setText(self.ctl.describe())
+        return True
+
+    def _remember_from(self, dlg: ImportDialog) -> None:
+        """ "Remember for this pattern" of the dialog, for the active dataset."""
         try:
             if dlg.remember.isChecked():
                 p = self.ctl.remember(dlg.remember_pattern.text())
@@ -689,8 +945,6 @@ class MainWindow(QMainWindow):
                 self.ctl.forget()
         except (ValueError, OSError) as e:
             self.show_error("Could not save the preset", str(e))
-        self.file_label.setText(self.ctl.describe())
-        return True
 
     def apply_import_options(self, options, hidden=None) -> bool:
         try:
@@ -726,10 +980,17 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         event.acceptProposedAction()
-        if self.open_path(files[0]):
-            for f in files[1:]:  # several files: all in one plot
-                if not self.add_path(f):
-                    break
+        sessions = [f for f in files if is_session_file(f)]
+        if sessions:  # a session opens as a session; nothing else is dropped with it
+            self.open_path(sessions[0])
+            if len(files) > 1:
+                self.statusBar().showMessage(
+                    f"Opened the session {Path(sessions[0]).name}; the other files were not added.",
+                    10000,
+                )
+            return
+        if self.open_path(files[0]) and len(files) > 1:  # several files: all in one plot
+            self._add_several(files[1:], added=[Path(files[0])])
 
     # ------------------------------------------------------------ controls <-> controller
 
@@ -917,15 +1178,19 @@ class MainWindow(QMainWindow):
         self.toolbar.update()  # new home view for zoom/pan
         if self.ctl.loaded is not None:
             load_warnings = list(self.ctl.loaded.meta.warnings)
-            self._set_messages(load_warnings + result.warnings)
+            self._set_messages(load_warnings + result.warnings, self.ctl.dataset_notes())
             self.statusBar().showMessage(f"{self.ctl.describe()}. {result.status()}")
         self.update_title()
 
-    def _set_messages(self, msgs: list[str]) -> None:
+    def _set_messages(self, msgs: list[str], notes: list[str] = ()) -> None:
         seen = list(dict.fromkeys(msgs))
-        self.messages.setText(
-            "<br>".join(f"<span style='color:#a15c00'>⚠ {m}</span>" for m in seen)
-        )
+
+        def esc(t: str) -> str:
+            return html.escape(t, quote=False)
+
+        lines = [f"<span style='color:#a15c00'>⚠ {esc(m)}</span>" for m in seen]
+        lines += [f"<span style='color:#1f5f99'>ℹ {esc(n)}</span>" for n in notes]
+        self.messages.setText("<br>".join(lines))
 
 
 # ---------------------------------------------------------------- helpers
@@ -958,6 +1223,24 @@ def _pair(a: QWidget, b: QWidget) -> QWidget:
     lay.addWidget(a)
     lay.addWidget(b)
     return w
+
+
+def _added_message(added: list[Path], left_out: list[str], ctl: PlotController) -> str:
+    """Status line after adding files: what was added, what not, X switched."""
+    n = len(ctl.loaded_datasets)
+    parts = []
+    if added:
+        names = ", ".join(p.name for p in added)
+        parts.append(f"Added {names} ({n} file{'s' if n != 1 else ''} in the plot).")
+    if left_out:
+        parts.append(f"Not added: {', '.join(left_out)}.")
+    paths = {p.resolve() for p in added}
+    parts += [
+        ds.x_switch[1]
+        for ds in ctl.loaded_datasets
+        if ds.x_switch is not None and ds.path is not None and ds.path.resolve() in paths
+    ]
+    return " ".join(parts) or "No file was added."
 
 
 def _local_files(mime) -> list[str]:

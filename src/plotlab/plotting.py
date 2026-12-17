@@ -128,7 +128,8 @@ class Overlay:
     label: str
     linestyle: str = "--"
     marker: str = ""
-    color: str | None = None
+    color: str | None = None  # None: the colour of the dataset it belongs to
+    linewidth: float = 1.6
 
 
 @dataclass
@@ -699,7 +700,8 @@ def _auto_labels(
 
 
 def _draw_residuals(ax: Axes, rax: Axes, res: Overlay, spec: PlotSpec) -> None:
-    rax.plot(np.asarray(res.x), np.asarray(res.y, dtype=float), ".", markersize=3, color="C3")
+    color = res.color or "C0"
+    rax.plot(np.asarray(res.x), np.asarray(res.y, dtype=float), ".", markersize=3, color=color)
     rax.axhline(0, color="0.3", linewidth=0.8)
     rax.set_ylabel(res.label)
     rax.set_xlabel(ax.get_xlabel())
@@ -732,7 +734,7 @@ def _draw_overlays(
             linestyle=ov.linestyle,
             marker=ov.marker,
             color=ov.color,
-            linewidth=1.6,
+            linewidth=ov.linewidth,
             markersize=3,
             label=ov.label,
             zorder=3,

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
     QVBoxLayout,
 )
@@ -28,7 +29,8 @@ class DatasetsPanel(QGroupBox):
     * ``active_changed()`` when another dataset becomes the active one (or the list
       changed so that the tabs must show another dataset),
     * ``changed()`` when only the plot must be drawn again,
-    * ``add_requested()`` for the Add button.
+    * ``add_requested()`` for the Add button,
+    * ``import_requested(index)`` for "Import settings…" (button or context menu).
     """
 
     def __init__(
@@ -37,6 +39,7 @@ class DatasetsPanel(QGroupBox):
         active_changed: Callable[[], None],
         changed: Callable[[], None],
         add_requested: Callable[[], None],
+        import_requested: Callable[[int], None] | None = None,
     ):
         super().__init__("Datasets (files in the plot)")
         self.ctl = ctl
@@ -49,6 +52,9 @@ class DatasetsPanel(QGroupBox):
         self.list.setToolTip("Tick to show; select to edit it in the tabs (the active dataset).")
         self.add_btn = QPushButton("Add file…")
         self.remove_btn = QPushButton("Remove")
+        self.import_btn = QPushButton("Import settings…")
+        self.import_btn.setToolTip("Import settings of the selected file (also: right-click)")
+        self._import_requested = import_requested
         self.up_btn = QPushButton("▲")
         self.down_btn = QPushButton("▼")
         for b in (self.up_btn, self.down_btn):
@@ -82,12 +88,16 @@ class DatasetsPanel(QGroupBox):
         lay = QVBoxLayout(self)
         lay.addWidget(self.list)
         lay.addLayout(buttons)
+        lay.addWidget(self.import_btn)
         lay.addLayout(form)
 
         self.list.currentRowChanged.connect(self._on_select)
         self.list.itemChanged.connect(self._on_item)
         self.add_btn.clicked.connect(add_requested)
         self.remove_btn.clicked.connect(self.remove_active)
+        self.import_btn.clicked.connect(lambda: self.request_import(self.ctl.active_index))
+        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._context_menu)
         self.up_btn.clicked.connect(lambda: self.move_active(-1))
         self.down_btn.clicked.connect(lambda: self.move_active(1))
         self.label_edit.editingFinished.connect(self._on_label)
@@ -96,6 +106,30 @@ class DatasetsPanel(QGroupBox):
         self.marker.currentIndexChanged.connect(lambda _i: self._on_style())
         self.y_axis.currentIndexChanged.connect(lambda _i: self._on_style())
         self.refresh()
+
+    def request_import(self, index: int) -> None:
+        if self._import_requested is not None and 0 <= index < len(self.ctl.loaded_datasets):
+            self._import_requested(index)
+
+    def context_actions(self, index: int) -> QMenu:
+        """The right-click menu of a dataset."""
+        menu = QMenu(self)
+        ds = self.ctl.loaded_datasets[index]
+        a = menu.addAction("Import settings…")
+        a.setEnabled(ds.is_text and self._import_requested is not None)
+        a.triggered.connect(lambda: self.request_import(index))
+        menu.addAction("Remove").triggered.connect(lambda: self._remove_at(index))
+        return menu
+
+    def _context_menu(self, pos) -> None:
+        index = self.list.indexAt(pos).row()
+        if index < 0:
+            return
+        self.context_actions(index).exec(self.list.viewport().mapToGlobal(pos))
+
+    def _remove_at(self, index: int) -> None:
+        self.list.setCurrentRow(index)
+        self.remove_active()
 
     # ------------------------------------------------------------ state -> widgets
 
@@ -119,6 +153,7 @@ class DatasetsPanel(QGroupBox):
             has = ds.loaded is not None
             for w in (
                 self.remove_btn,
+                self.import_btn,
                 self.label_edit,
                 self.color_btn,
                 self.linestyle,
@@ -126,6 +161,7 @@ class DatasetsPanel(QGroupBox):
                 self.y_axis,
             ):
                 w.setEnabled(has)
+            self.import_btn.setEnabled(has and ds.is_text)
             self.up_btn.setEnabled(has and ctl.active_index > 0)
             self.down_btn.setEnabled(has and ctl.active_index < len(datasets) - 1)
             self.add_btn.setEnabled(len(datasets) < MAX_DATASETS)
