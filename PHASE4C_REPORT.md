@@ -103,16 +103,17 @@ cd ~/Documents/plotlab
   "has a warning" = the loader reported warnings. Binary and empty files are errors.
 * **Dropping several files** keeps the old meaning: the first file starts a new plot,
   the rest are added. A dropped session opens alone.
-* **Toolbar** shows text, not icons (there is no icon set among the dependencies);
+* **Toolbar** shows an icon and the text on each button (follow-up after your answer,
+  see the end);
   Export fit report is in the File menu and the Export… button but not in the
   toolbar, to keep it short.
 * **The fit line** is 2.2 wide (data 1.5, formula 1.8).
 * Messages under the Axes box are now HTML-escaped (a column name with `<` showed
   wrongly before).
 
-## Open questions
-1. Should **Open…** (a new plot with one file) also open the import dialog every
-   time, like Add file with one file? I left it as before so that single-file use
-   does not change.
-2. Is a text-only toolbar fine, or do you want icons (Qt's standard icons, no new
-   dependency)?
+## Follow-up: toolbar icons (after your answers)
+* Every toolbar button now has an icon next to its text
+  (`docs/toolbar_icons.png`). No new package was needed: the icons come from Qt
+  itself. On Linux the desktop's icon theme is used where it has the icon, otherwise
+  Qt's own; on macOS Qt's own. The help button always uses Qt's question-mark icon.
+* Open… stays without the import dialog, as you decided.

@@ -296,6 +296,7 @@ def test_toolbar_buttons_and_shortcuts(win):
     for a in win.main_toolbar.actions():
         if a.text():
             assert a.toolTip()
+            assert not a.icon().isNull()  # every button has an icon
     assert win.act_open.shortcut() == QKeySequence(QKeySequence.StandardKey.Open)
     assert win.act_save_session.shortcut() == QKeySequence(QKeySequence.StandardKey.Save)
     assert win.act_save_session_as.shortcut() == QKeySequence(QKeySequence.StandardKey.SaveAs)

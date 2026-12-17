@@ -15,7 +15,7 @@ from pathlib import Path
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
 from PySide6.QtCore import QStandardPaths, Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSpinBox,
     QSplitter,
+    QStyle,
     QTableView,
     QTabWidget,
     QToolBar,
@@ -358,7 +359,22 @@ class MainWindow(QMainWindow):
         self.main_toolbar = tb = QToolBar("File", self)
         tb.setObjectName("file_toolbar")
         tb.setMovable(False)
-        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        sp, ti = QStyle.StandardPixmap, QIcon.ThemeIcon
+        for a, theme, fallback in (
+            (self.act_open, ti.DocumentOpen, sp.SP_DialogOpenButton),
+            (self.act_add, ti.ListAdd, sp.SP_FileDialogNewFolder),
+            (self.act_open_session, ti.FolderOpen, sp.SP_DirOpenIcon),
+            (self.act_save_session, ti.DocumentSave, sp.SP_DialogSaveButton),
+            (self.act_save_session_as, ti.DocumentSaveAs, sp.SP_DialogSaveButton),
+            (self.act_export_plot, ti.InsertImage, sp.SP_FileDialogContentsView),
+            (self.act_export_data, ti.DocumentSend, sp.SP_FileDialogDetailedView),
+            (self.act_export_fit, ti.DocumentProperties, sp.SP_FileDialogInfoView),
+            (self.act_help, None, sp.SP_MessageBoxQuestion),
+        ):
+            # the desktop's icon theme (Linux), else Qt's own icons (macOS)
+            own = self.style().standardIcon(fallback)
+            a.setIcon(QIcon.fromTheme(theme, own) if theme is not None else own)
         for a in (self.act_open, self.act_add):
             tb.addAction(a)
         tb.addSeparator()
