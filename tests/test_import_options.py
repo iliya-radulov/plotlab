@@ -24,7 +24,9 @@ def test_no_header_gives_generic_names(fx):
 
 def test_column_names_override(fx):
     opts, _ = detect_options(fx("xrd_pattern.xy"))
-    d = load_file(fx("xrd_pattern.xy"), opts.with_changes(column_names=("2theta (deg)", "I (counts)")))
+    d = load_file(
+        fx("xrd_pattern.xy"), opts.with_changes(column_names=("2theta (deg)", "I (counts)"))
+    )
     assert list(d.data.columns) == ["2theta (deg)", "I (counts)"]
     assert d.axis_label("I (counts)") == "I (counts)"
     assert d.unit("2theta (deg)") == "deg"
@@ -63,7 +65,7 @@ def test_comment_prefix_and_footer_detected(fx):
     assert d.data["T"].tolist() == [1.5, 2.5, 3.5, 4.5, 5.5]
     assert d.meta.comment_lines == ["# pause"]
     assert d.meta.footer_lines == ["END OF FILE"]
-    assert d.meta.header_lines == ["# instrument XYZ", "# operator: test"]
+    assert d.meta.header_lines == ["# example instrument", "# operator: nobody"]
 
 
 def test_whitespace_with_decimal_comma(fx):
@@ -87,10 +89,10 @@ def test_presets_match_by_pattern(tmp_path):
     store = PresetStore(tmp_path / "presets.json")
     xy = ImportOptions(delimiter=WHITESPACE, header_row=None)
     store.save("XRD xy", "*.xy", xy)
-    store.save("SPS log", "S*_H*.csv", ImportOptions(delimiter=";", decimal=","))
+    store.save("SPS log", "sps_*.csv", ImportOptions(delimiter=";", decimal=","))
     again = PresetStore(tmp_path / "presets.json")  # persisted
     assert again.match("/some/dir/XRD_PATTERN.XY").options == xy
-    assert again.match("sps_log.csv").name == "SPS log"
+    assert again.match("SPS_LOG.CSV").name == "SPS log"
     assert again.match("notes.txt") is None
     again.delete("XRD xy")
     assert PresetStore(tmp_path / "presets.json").match("xrd_pattern.xy") is None

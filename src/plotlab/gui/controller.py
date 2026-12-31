@@ -369,7 +369,7 @@ class Dataset:
             self.presets.delete(name)
 
     def default_pattern(self) -> str:
-        """``*.xy`` for ``xrd_pattern.xy``: the suggested pattern for a new preset."""
+        """``*.xy`` for ``scan.xy``: the suggested pattern for a new preset."""
         return f"*{self.path.suffix.lower()}" if self.path and self.path.suffix else "*"
 
     # ------------------------------------------------------------ columns

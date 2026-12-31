@@ -1,11 +1,12 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]  # 77: license = "MIT" (SPDX text)
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "plotlab"
 version = "0.1.0"
 description = "Small desktop tool for plotting data files"
+license = "MIT"
 requires-python = ">=3.11,<3.14"
 dependencies = [
     "numpy",

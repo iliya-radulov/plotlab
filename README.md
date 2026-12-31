@@ -8,7 +8,7 @@ A small desktop tool for plotting data files (Ubuntu and macOS). **Status: Phase
 **Install** (once; Python 3.12, see [Setup](#setup) for details):
 
 ```bash
-cd ~/Documents/plotlab
+cd ~/Tools/plotlab
 python3.12 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 ```
@@ -16,13 +16,13 @@ python3.12 -m venv .venv
 **Start**:
 
 ```bash
-./plotlab.sh                          # from the project folder
-./plotlab.sh data/xrd_pattern.xy             # open a data file at start
-./plotlab.sh work.plotlab.json        # open a saved session at start
+./plotlab.sh                                 # from the project folder
+./plotlab.sh tests/fixtures/xrd_pattern.xy   # open a data file at start
+./plotlab.sh work.plotlab.json               # open a saved session at start
 ```
 
 `plotlab.sh` uses the `.venv` next to it, so it works from any folder
-(`~/Documents/plotlab/plotlab.sh`). To start it with a double-click: on macOS,
+(`~/Tools/plotlab/plotlab.sh`). To start it with a double-click: on macOS,
 right-click `plotlab.sh` in Finder > Open With > Other… > Terminal (tick "Always
 Open With"); on Ubuntu, right-click > Run as a Program (in Files, Preferences >
 Behaviour, set "Executable text files" to "Ask"). With the venv activated,
@@ -73,10 +73,10 @@ Help > How to use PlotLab (F1) shows a short guide in the app.
 ## Run the app (details)
 
 ```bash
-cd ~/Documents/plotlab
+cd ~/Tools/plotlab
 source .venv/bin/activate
-plotlab                      # or: python -m plotlab
-plotlab data/sps_log.csv   # open a file at start
+plotlab                              # or: python -m plotlab
+plotlab tests/fixtures/sps_log.csv   # open a file at start
 ```
 
 Open a file with **Open…** or by dropping it on the window. Pick the plot type,
@@ -250,7 +250,7 @@ LaTeX forms that do **not** work (each gives a clear message):
 ## Setup
 
 ```bash
-cd ~/Documents/plotlab
+cd ~/Tools/plotlab
 python3.12 -m venv .venv          # 3.11 and 3.13 also work; not 3.14
 source .venv/bin/activate
 pip install -e ".[dev]"
@@ -263,19 +263,19 @@ pytest -q
 ruff check . && ruff format --check .
 ```
 
-`tests/test_full_samples.py` also loads the full-size files in `data/` and is
-skipped for any file that is not there.
+`tests/test_full_samples.py` also loads every full-size file it finds in `data/` and is
+skipped if there is none.
 
 ## Using the data layer
 
 ```python
 from plotlab.loaders import detect_options, load_file
 
-opts, report = detect_options("data/sps_log.csv")
+opts, report = detect_options("tests/fixtures/sps_log.csv")
 print(opts.describe())  # encoding=iso-8859-1, delimiter=semicolon, decimal=',', ...
 print(report.notes)  # what detection decided, in words
 
-d = load_file("data/sps_log.csv", opts)  # or load_file(path) to auto-detect
+d = load_file("tests/fixtures/sps_log.csv", opts)  # or load_file(path) to auto-detect
 d.data  # pandas DataFrame (all columns)
 d.columns()  # names, completely empty columns hidden
 d.columns(show_empty=True)
@@ -285,8 +285,8 @@ d.meta.header_lines, d.meta.comment_lines, d.meta.footer_lines, d.meta.warnings
 
 # override anything and re-read
 d = load_file(
-    "data/xrd_pattern.xy",
-    opts := detect_options("data/xrd_pattern.xy")[0].with_changes(
+    "tests/fixtures/xrd_pattern.xy",
+    opts := detect_options("tests/fixtures/xrd_pattern.xy")[0].with_changes(
         column_names=("2theta (deg)", "Intensity (counts)")
     ),
 )
@@ -348,8 +348,8 @@ src/plotlab/gui/       Qt widgets: main_window.py, import_dialog.py, formula_pan
                        fit_panel.py, datasets_panel.py, export_dialogs.py,
                        settings.py (QSettings),
                        table_model.py
-tests/                 pytest; tests/fixtures/ = 50-row copies of data/ + broken files
+tests/                 pytest; tests/fixtures/ = synthetic 50-row files + broken files
                        test_gui_smoke.py runs the real widgets on Qt's offscreen platform
-tests/make_fixtures.py regenerates the fixtures from data/
-data/                  real samples (not modified, not committed)
+tests/make_fixtures.py writes the fixtures (invented values, always the same)
+data/                  your own real files (optional, not modified, not committed)
 ```

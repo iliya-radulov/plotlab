@@ -1,9 +1,13 @@
 # Phase 4b report: several files in one plot
 
+*File names in this report are neutral stand-ins: the real files are not named, and the
+synthetic files in `tests/fixtures/` have the same names and layouts.*
+
 ![Three PPMS loops in one plot](docs/phase4b_three_datasets.png)
 
-*Offscreen screenshot: three PPMS files from `data/` (Moment vs Magnetic Field), the
-second one active. Made with `QT_QPA_PLATFORM=offscreen`; `data/` was only read.*
+*Offscreen screenshot: the three synthetic PPMS files from `tests/fixtures/` (Moment vs
+Magnetic Field), the second one active. Made again with `QT_QPA_PLATFORM=offscreen` in
+the housekeeping step, with the current window.*
 
 ## What was built
 
@@ -123,7 +127,7 @@ cd ~/Documents/plotlab
   in the window; a missing file skipped when the user cancels; dropping two files.
 
 ## Checked by hand only
-* The screenshot above (three full PPMS files from `data/`): legend,
+* The original screenshot (three full PPMS files from `data/`, since replaced): legend,
   colours, list and style controls look right. `data/` unchanged.
 * Not clicked by a person yet: the colour dialog, the data-export dialog's new
   "All visible datasets" choice, the folder dialog.

@@ -1,5 +1,8 @@
 # Phase 1 report: data layer
 
+*File names in this report are neutral stand-ins: the real files are not named, and the
+synthetic files in `tests/fixtures/` have the same names and layouts.*
+
 ## What works
 - `plotlab.loaders.load_file(path, options=None)` -> `LoadedData` (DataFrame + metadata);
   `load(path)` -> DataFrame. Loader chosen by extension (`.parquet`/`.pq`, `.xy`, `.tsv`),
@@ -59,7 +62,8 @@ ruff check . && ruff format --check .
   `Datetime` and `Elapsed (s)`, inserted after `Zeit`; the originals stay.
 - `load()` returns a DataFrame as the brief says; `load_file()` adds the metadata.
 - `data/` is git-ignored (your samples, 5 MB); the 50-row fixtures are committed and
-  can be regenerated with `python tests/make_fixtures.py`.
+  can be regenerated with `python tests/make_fixtures.py` (synthetic data since the
+  housekeeping step).
 - `requires-python = ">=3.11,<3.14"`, since you have 3.11 to 3.13.
 
 ## Open questions

@@ -181,8 +181,7 @@ def test_mixed_x_types_are_refused(ctl, tmp_path, fx):
     result = ctl.add_file(fx("sps_log.csv"))
     assert ctl.x_kind() == "number"
     assert result.notes == [
-        "X of sps_log.csv switched to 'AV Pyro top (°C)' to match the numbers on the plot's"
-        " X axis."
+        "X of sps_log.csv switched to 'AV Pyro top (°C)' to match the numbers on the plot's X axis."
     ]
     # the user makes X a date later: that dataset is left out of the drawing
     ctl.update_spec(x="Datetime")

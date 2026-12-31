@@ -4,9 +4,9 @@ Typical use::
 
     from plotlab.loaders import load_file, detect_options
 
-    opts, report = detect_options("data/sps_log.csv")   # what auto-detection thinks
+    opts, report = detect_options("tests/fixtures/sps_log.csv")   # what auto-detection thinks
     opts = opts.with_changes(skip_rows=0)                   # override anything
-    loaded = load_file("data/sps_log.csv", opts)
+    loaded = load_file("tests/fixtures/sps_log.csv", opts)
     loaded.data                     # pandas DataFrame
     loaded.meta.units               # {"AV Force": "kN", ...}
     loaded.axis_label("AV Force")   # "AV Force (kN)"

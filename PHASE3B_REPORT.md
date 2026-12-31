@@ -1,5 +1,8 @@
 # Phase 3b report: fitting
 
+*File names in this report are neutral stand-ins: the real files are not named, and the
+synthetic files in `tests/fixtures/` have the same names and layouts.*
+
 Commit `38085e0`. Phase 3a is in `PHASE3A_REPORT.md`.
 
 ## New dependency

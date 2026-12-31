@@ -1,4 +1,4 @@
-"""One test per real sample (50-row copies in tests/fixtures/)."""
+"""One test per file format (synthetic 50-row files, see tests/make_fixtures.py)."""
 
 import pandas as pd
 import pytest
@@ -53,7 +53,7 @@ def test_ppms_vsm_comma_dat(fx):
     assert len(d.columns()) == 59 - len(d.meta.empty_columns)
 
 
-def test_ppms_with_quantum_design_header_block(fx):
+def test_ppms_with_header_block(fx):
     d = load_file(fx("ppms_loop_header.dat"))
     assert d.meta.options.skip_rows == 30  # [Header] ... [Data]
     assert d.meta.header_lines[0] == "[Header]"

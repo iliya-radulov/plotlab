@@ -11,16 +11,16 @@ I am a materials scientist. I currently plot data by writing matplotlib code in 
 5. Do not add dependencies beyond the list below without asking.
 6. When something is ambiguous, ask me. Do not invent features.
 
-## The real sample files (already inspected; design the loaders around these)
-All five are in `data/`. Do not assume anything beyond what is listed; re-inspect them yourself before coding.
+## The sample files (already inspected; design the loaders around these)
+The names below are the synthetic files in `tests/fixtures/` (invented content, 50 rows each, written by `tests/make_fixtures.py`). They have the layout of my real files, which stay only in `data/` (git-ignored). Never put real file names, sample names or data into the repository. Do not assume anything beyond what is listed; re-inspect the files yourself before coding.
 
 | File | What it is | Layout quirks the loader must handle |
 |---|---|---|
 | `xrd_pattern.xy` | XRD-like pattern | Two whitespace-separated numeric columns, **no header**, a trailing empty line. Name columns `col1, col2` (or X/Y). |
 | `ppms_loop.dat` | PPMS VSM magnetometer export, ~60 columns | **Comma-separated** despite the `.dat` extension, CRLF, ISO-8859-1 (`µ` is the single byte 0xB5, not UTF-8), the first line is the header, many columns are completely empty, the first data row has a text comment in the first column, column names contain spaces, units in brackets, apostrophes and quotes (`Coil Signal' (mV)`). Typical use: Moment (emu) vs Magnetic Field (Oe), or vs Temperature (K). |
 | `sps_log.csv` | SPS (spark plasma sintering) process log, 23 columns | **Semicolon** separated, **decimal comma**, **ISO-8859-1 encoding** (not UTF-8), CRLF, **two header rows** (column names, then units such as `M-0C`, `kN`, `mbar(a`), separate `Datum` (dd.mm.yyyy) and `Zeit` (hh:mm:ss) columns, numbers like `1,00E3` and `5,00E-2`, column names with trailing spaces. Offer a combined datetime column and an elapsed-seconds column. |
-| `monthly_counts.csv` | classic monthly time series | Standard comma CSV, `Month` as `YYYY-MM` text (offer "parse as date"), column name `#Count` begins with `#`, so it must not be treated as a comment line. |
-| `daily_prices.parquet` | electricity price | One value column `price_eur_mwh`; the time column `datetime_utc` is the pandas **index** (timezone-aware UTC). Call `reset_index()` so it shows up as an ordinary selectable column, and format datetime axes properly. |
+| `monthly_counts.csv` | monthly time series | Standard comma CSV, `Month` as `YYYY-MM` text (offer "parse as date"), column name `#Count` begins with `#`, so it must not be treated as a comment line. |
+| `daily_prices.parquet` | daily price series | One value column `price_eur_mwh`; the time column `datetime_utc` is the pandas **index** (timezone-aware UTC). Call `reset_index()` so it shows up as an ordinary selectable column, and format datetime axes properly. |
 
 Loader design consequences:
 - Detection order: extension first (`.parquet`, `.xy`), then sniffing for text files: try encodings UTF-8, then ISO-8859-1; sniff delimiter among `,` `;` tab and whitespace; detect decimal comma; detect whether the first row is a header (non-numeric) and whether the second row is a units row.
@@ -28,7 +28,7 @@ Loader design consequences:
 - Always provide a small **"Import settings" dialog** showing what was detected (encoding, delimiter, decimal, header rows, skipped rows) with a live preview, where I can override it. Auto-detection is a convenience, never a black box.
 - Empty columns should be hidden by default, with a toggle to show them.
 - Units go into a separate metadata dict and are shown in axis labels automatically (`Moment (emu)`).
-- Put the five samples (or truncated copies of 50 rows each) into `tests/fixtures/` and write one loader test per file.
+- Keep one synthetic file per format in `tests/fixtures/` (add new ones to `tests/make_fixtures.py`) and write one loader test per file.
 
 ## Stack
 - **Python 3.12** in a fresh venv inside the project (`python3.12 -m venv .venv`). I also have 3.14 and probably 3.11 installed; do not use 3.14 (PySide6 and other wheels may be missing). If 3.12 is missing on my Mac, tell me and suggest `brew install python@3.12` or `uv`.

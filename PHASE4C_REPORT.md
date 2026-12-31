@@ -1,11 +1,14 @@
 # Phase 4c report: polish
 
+*File names in this report are neutral stand-ins: the real files are not named, and the
+synthetic files in `tests/fixtures/` have the same names and layouts.*
+
 ![The window after Phase 4c](docs/phase4c_window.png)
 
-*Offscreen screenshot: three PPMS files from `data/` added with one "Add file to plot"
+*Offscreen screenshot: the three synthetic PPMS files from `tests/fixtures/` added with one "Add file to plot"
 (silently), the second active, with its formula (dotted) and its fit of one branch
 (dashed), both in that dataset's orange. New: toolbar, Help menu, session and Export
-buttons in the File box, "Import settings…" in the Datasets box. `data/` was only read.*
+buttons in the File box, "Import settings…" in the Datasets box. Made again in the housekeeping step.*
 
 ## What was built (items as numbered in the request)
 

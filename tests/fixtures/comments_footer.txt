@@ -1,5 +1,5 @@
-# instrument XYZ
-# operator: test
+# example instrument
+# operator: nobody
 T	R
 1.5	10.0
 2.5	11.0

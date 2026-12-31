@@ -1,5 +1,8 @@
 # Phase 2b report: Phase 2 fixes + error bars, heatmap, contour
 
+*File names in this report are neutral stand-ins: the real files are not named, and the
+synthetic files in `tests/fixtures/` have the same names and layouts.*
+
 ## How to run
 
 ```bash

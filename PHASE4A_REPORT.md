@@ -1,5 +1,8 @@
 # Phase 4a report: sessions, export, settings
 
+*File names in this report are neutral stand-ins: the real files are not named, and the
+synthetic files in `tests/fixtures/` have the same names and layouts.*
+
 ## What was built
 
 **Sessions** (`src/plotlab/session.py`, no Qt)
